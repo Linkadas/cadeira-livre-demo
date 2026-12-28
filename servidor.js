@@ -155,6 +155,11 @@ function openDb(path) {
   const uc = raw.prepare('PRAGMA table_info(users)').all().map(c => c.name);
   for (const [c, d] of [['birthday', "TEXT NOT NULL DEFAULT ''"], ['note', "TEXT NOT NULL DEFAULT ''"], ['fav_pro', 'INTEGER NOT NULL DEFAULT 0'], ['reminders', "TEXT NOT NULL DEFAULT '[10,30,120,1440]'"]])
     if (!uc.includes(c)) raw.exec(`ALTER TABLE users ADD COLUMN ${c} ${d}`);
+  if (!raw.prepare('PRAGMA table_info(appointments)').all().some(c => c.name === 'cut_note'))
+    raw.exec("ALTER TABLE appointments ADD COLUMN cut_note TEXT NOT NULL DEFAULT ''");
+  raw.exec(`CREATE TABLE IF NOT EXISTS cut_photos(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, appointment_id INTEGER NOT NULL REFERENCES appointments(id), bytes BLOB NOT NULL, created INTEGER NOT NULL) STRICT;
+    CREATE INDEX IF NOT EXISTS cut_appt ON cut_photos(appointment_id);`);
   const cache = new Map();
   const st = sql => { if (!cache.has(sql)) cache.set(sql, raw.prepare(sql)); return cache.get(sql); };
   return {
@@ -248,6 +253,10 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     return out;
   }
   const withItems = rows => rows.map(a => ({ ...a, items: db.all('SELECT id,name,minutes,price_cents,points,covered_by FROM appointment_items WHERE appointment_id=? ORDER BY id', a.id) }));
+  const cutsOf = id => db.all('SELECT id FROM cut_photos WHERE appointment_id=? ORDER BY id', id).map(p => p.id);
+  // Só a barbearia e o próprio cliente alcançam a foto de um corte.
+  const cutPhoto = c => db.get('SELECT p.id,p.bytes FROM cut_photos p JOIN appointments a ON a.id=p.appointment_id WHERE p.id=? AND (?=1 OR a.user_id=?)', c.id, c.user.role === 'admin' ? 1 : 0, c.user.id) || (() => { throw new Fail(404, 'Foto não encontrada.'); })();
+  const cutOf = c => { const a = db.get("SELECT id,day FROM appointments WHERE id=? AND status IN('booked','done')", c.id); if (!a) throw new Fail(404, 'Atendimento não encontrado.'); if (a.day > today()) throw new Fail(409, 'Este atendimento ainda não aconteceu.'); return a; };
   const balance = uid => db.get('SELECT COALESCE(SUM(delta),0) n FROM points_ledger WHERE user_id=?', uid).n;
   const purchasesOf = uid => db.all(`SELECT p.*, s.name service, p.credits-(SELECT COUNT(*) FROM appointment_items i WHERE i.covered_by=p.id) remaining
     FROM purchases p JOIN services s ON s.id=p.service_id WHERE p.user_id=? AND p.status<>'cancelled' ORDER BY p.id DESC`, uid);
@@ -319,6 +328,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       db.tx(() => {
         db.run("UPDATE appointments SET status='cancelled' WHERE user_id=? AND status='booked'", id);
         db.run("UPDATE purchases SET status='cancelled' WHERE user_id=? AND status='pending'", id);
+        db.run('DELETE FROM cut_photos WHERE appointment_id IN(SELECT id FROM appointments WHERE user_id=?)', id); db.run("UPDATE appointments SET cut_note='' WHERE user_id=?", id);
         db.run('DELETE FROM user_photos WHERE user_id=?', id); db.run('DELETE FROM sessions WHERE user_id=?', id);
         db.run("UPDATE users SET name='Conta excluída',phone='',email=?,pass=?,birthday='',note='',fav_pro=0 WHERE id=?", `excluida-${id}@conta.invalid`, pass, id);
       });
@@ -347,6 +357,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       for (const a of appts) a.reminders = JSON.parse(a.reminders || c.user.reminders);
       for (const a of appts) a.starts_in = (Date.parse(a.day) - Date.parse(n.day)) / 6e4 + a.start_min - n.min;
       for (const a of appts) a.upcoming = a.status === 'booked' && (a.day > n.day || (a.day === n.day && a.end_min > n.min));
+      for (const a of appts) { a.cuts = cutsOf(a.id); delete a.cut_note; }
       const visits = db.all("SELECT substr(day,1,7) month,SUM(paid_cents) cents FROM appointments WHERE user_id=? AND status='done' GROUP BY 1", c.user.id);
       const plans = db.all("SELECT substr(starts,1,7) month,SUM(price_cents) cents FROM purchases WHERE user_id=? AND status='active' GROUP BY 1", c.user.id);
       const m = {}; for (const r of visits) (m[r.month] ??= { visits: 0, plans: 0 }).visits += r.cents; for (const r of plans) (m[r.month] ??= { visits: 0, plans: 0 }).plans += r.cents;
@@ -414,7 +425,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     'GET /api/admin/day': ['admin', c => {
       const day = c.q.get('day') || today(); if (!validDay(day)) bad('Data inválida.');
       return { day, today: today(), pros: prosWithPhoto(),
-        appointments: withItems(db.all("SELECT a.*,p.name pro,u.name client,u.phone,u.note,u.birthday,(SELECT v FROM user_photos f WHERE f.user_id=u.id) photo FROM appointments a JOIN pros p ON p.id=a.pro_id JOIN users u ON u.id=a.user_id WHERE day=? AND status<>'cancelled' ORDER BY start_min,p.name", day)),
+        appointments: withItems(db.all("SELECT a.*,p.name pro,u.name client,u.phone,u.note,u.birthday,(SELECT v FROM user_photos f WHERE f.user_id=u.id) photo,(SELECT COUNT(*) FROM cut_photos x JOIN appointments y ON y.id=x.appointment_id WHERE y.user_id=u.id) cut_count FROM appointments a JOIN pros p ON p.id=a.pro_id JOIN users u ON u.id=a.user_id WHERE day=? AND status<>'cancelled' ORDER BY start_min,p.name", day)),
         blocks: db.all('SELECT b.*,p.name pro FROM blocks b JOIN pros p ON p.id=b.pro_id WHERE day=? ORDER BY start_min', day) };
     }],
     // Recebido é o que entrou no caixa: atendimentos concluídos e planos pagos no dia da ativação.
@@ -430,6 +441,19 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         expected: open(from > today() ? from : today(), to), late: open(from, to < today() ? to : addDays(today(), -1)),
         pros: db.all("SELECT p.id,p.name,(SELECT v FROM photos f WHERE f.kind='pro' AND f.ref=p.id) photo,COUNT(*) n,SUM(a.paid_cents) cents FROM appointments a JOIN pros p ON p.id=a.pro_id WHERE a.status='done' AND a.day BETWEEN ? AND ? GROUP BY p.id ORDER BY cents DESC,p.name", from, to) };
     }],
+    'GET /api/admin/client/:id': ['admin', c => {
+      const u = db.get("SELECT id,name,phone,note,(SELECT v FROM user_photos f WHERE f.user_id=users.id) photo FROM users WHERE id=? AND role='client'", c.id); if (!u) throw new Fail(404, 'Cliente não encontrado.');
+      const cuts = withItems(db.all("SELECT a.id,a.day,a.start_min,a.status,a.cut_note,p.name pro FROM appointments a JOIN pros p ON p.id=a.pro_id WHERE a.user_id=? AND a.day<=? AND a.status IN('booked','done') ORDER BY a.day DESC,a.start_min DESC LIMIT 60", u.id, today()));
+      for (const a of cuts) a.cuts = cutsOf(a.id);
+      return { client: u, cuts };
+    }],
+    'POST /api/admin/cut/:id': ['admin', c => {
+      const a = cutOf(c); if (cutsOf(a.id).length >= 6) throw new Fail(409, 'Cada atendimento guarda até 6 fotos.');
+      db.run('INSERT INTO cut_photos(appointment_id,bytes,created) VALUES(?,?,?)', a.id, jpeg(c.body.data), now()); return { ok: true };
+    }, 2e6],
+    'PUT /api/admin/cut/:id': ['admin', c => { const a = cutOf(c), note = typeof c.body.note === 'string' ? c.body.note.trim() : ''; if (note.length > 400) bad('A anotação pode ter até 400 letras.'); db.run('UPDATE appointments SET cut_note=? WHERE id=?', note, a.id); return { ok: true }; }],
+    'GET /api/cut-photo/:id': ['any', c => sendJpeg(c, cutPhoto(c))],
+    'DELETE /api/cut-photo/:id': ['any', c => { db.run('DELETE FROM cut_photos WHERE id=?', cutPhoto(c).id); return { ok: true }; }],
     'POST /api/admin/appointments/:id/:action': ['admin', c => {
       const to = { complete: 'done', noshow: 'noshow', cancel: 'cancelled' }[c.action]; if (!to) throw new Fail(404, 'Ação desconhecida.');
       return db.tx(() => {
