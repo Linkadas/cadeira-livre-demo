@@ -409,6 +409,19 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         appointments: withItems(db.all("SELECT a.*,p.name pro,u.name client,u.phone,u.note,u.birthday,(SELECT v FROM user_photos f WHERE f.user_id=u.id) photo FROM appointments a JOIN pros p ON p.id=a.pro_id JOIN users u ON u.id=a.user_id WHERE day=? AND status<>'cancelled' ORDER BY start_min,p.name", day)),
         blocks: db.all('SELECT b.*,p.name pro FROM blocks b JOIN pros p ON p.id=b.pro_id WHERE day=? ORDER BY start_min', day) };
     }],
+    // Recebido é o que entrou no caixa: atendimentos concluídos e planos pagos no dia da ativação.
+    'GET /api/admin/earnings': ['admin', c => {
+      const day = c.q.get('day') || today(), period = c.q.get('period') || 'week'; if (!validDay(day) || !['day', 'week', 'month'].includes(period)) bad('Período inválido.');
+      const from = period === 'day' ? day : period === 'week' ? addDays(day, -((weekday(day) + 6) % 7)) : day.slice(0, 8) + '01';
+      const to = period === 'day' ? day : period === 'week' ? addDays(from, 6) : addDays(addDays(from, 31).slice(0, 8) + '01', -1);
+      const days = {}; for (let d = from; d <= to; d = addDays(d, 1)) days[d] = { day: d, visits: 0, plans: 0, count: 0 };
+      for (const r of db.all("SELECT day,SUM(paid_cents) cents,COUNT(*) n FROM appointments WHERE status='done' AND day BETWEEN ? AND ? GROUP BY day", from, to)) { days[r.day].visits = r.cents; days[r.day].count = r.n; }
+      const plans = db.all("SELECT name,starts,price_cents FROM purchases WHERE status='active' AND starts BETWEEN ? AND ? ORDER BY starts", from, to); for (const p of plans) days[p.starts].plans += p.price_cents;
+      const open = (a, b) => db.get("SELECT COUNT(DISTINCT a.id) n,COALESCE(SUM(i.price_cents),0) cents,MIN(a.day) first FROM appointments a JOIN appointment_items i ON i.appointment_id=a.id WHERE a.status='booked' AND a.day BETWEEN ? AND ?", a, b);
+      return { period, day, from, to, today: today(), days: Object.values(days), planCount: plans.length,
+        expected: open(from > today() ? from : today(), to), late: open(from, to < today() ? to : addDays(today(), -1)),
+        pros: db.all("SELECT p.id,p.name,(SELECT v FROM photos f WHERE f.kind='pro' AND f.ref=p.id) photo,COUNT(*) n,SUM(a.paid_cents) cents FROM appointments a JOIN pros p ON p.id=a.pro_id WHERE a.status='done' AND a.day BETWEEN ? AND ? GROUP BY p.id ORDER BY cents DESC,p.name", from, to) };
+    }],
     'POST /api/admin/appointments/:id/:action': ['admin', c => {
       const to = { complete: 'done', noshow: 'noshow', cancel: 'cancelled' }[c.action]; if (!to) throw new Fail(404, 'Ação desconhecida.');
       return db.tx(() => {
@@ -601,6 +614,26 @@ async function seedDemo(db, now = Date.now()) {
     db.run("INSERT INTO points_ledger(user_id,delta,reason,appointment_id,created) VALUES(?,50,'Atendimento',?,?)", u, id, now - back * 864e5);
   }
 }
+// Movimento fictício para a tela Ganhos. Só acrescenta, e uma única vez.
+async function seedSales(db, now = Date.now()) {
+  if (db.get("SELECT 1 FROM users WHERE email='bruno@exemplo.test'")) return false;
+  const pass = await hashPassword(randomBytes(18).toString('hex')), today = local(now), sv = db.all('SELECT * FROM services WHERE active=1 ORDER BY id'), pros = db.all('SELECT id FROM pros WHERE active=1 ORDER BY id');
+  const us = ['Bruno', 'Rafael', 'Diego'].map(n => Number(db.run("INSERT INTO users(name,phone,email,pass,role,created) VALUES(?,'11900000000',?,?,'client',?)", n + ' Exemplo', n.toLowerCase() + '@exemplo.test', pass, now).lastInsertRowid));
+  if (!sv.length || !pros.length) return true;
+  let r = 7; const dice = n => (r = (r * 1103515245 + 12345) % 2147483648) % 1000 % n;
+  for (let back = 40; back >= -4; back--) {
+    const day = addDays(today.day, -back), w = weekday(day); if (!w) continue;
+    for (let k = back < 0 ? 2 : 2 + dice(3) + (w > 4 ? 3 : 0); k > 0; k--) {
+      const s = sv[dice(sv.length)], pro = pros[dice(pros.length)].id, start = [540, 600, 660, 780, 840, 900, 960][dice(7)], end = start + s.minutes, done = back > 0 || (back === 0 && end <= today.min);
+      if (db.get("SELECT 1 FROM appointments WHERE pro_id=? AND day=? AND status<>'cancelled' AND start_min<? AND end_min>?", pro, day, end, start) || db.get('SELECT 1 FROM blocks WHERE pro_id=? AND day=? AND start_min<? AND end_min>?', pro, day, end, start) || (back === 0 && !done && start <= today.min)) continue;
+      const id = Number(db.run('INSERT INTO appointments(user_id,pro_id,day,start_min,end_min,status,paid_cents,created) VALUES(?,?,?,?,?,?,?,?)', us[dice(3)], pro, day, start, end, done ? 'done' : 'booked', done ? s.price_cents : 0, now).lastInsertRowid);
+      db.run('INSERT INTO appointment_items(appointment_id,service_id,name,minutes,price_cents,points) VALUES(?,?,?,?,?,?)', id, s.id, s.name, s.minutes, s.price_cents, s.points);
+    }
+  }
+  const p = db.get('SELECT * FROM plans WHERE active=1 ORDER BY id'), d = addDays(today.day, -4);
+  if (p) db.run("INSERT INTO purchases(user_id,plan_id,name,kind,service_id,credits,price_cents,days,created,status,starts,expires) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?)", us[0], p.id, p.name, p.kind, p.service_id, p.credits, p.price_cents, p.days, now, d, addDays(d, p.days - 1));
+  return true;
+}
 
 // Liga as telas ao servidor que roda no aparelho. Nada do que a pessoa digita sai daqui.
 const store = await new Promise((ok, no) => { const r = indexedDB.open('cadeira-livre', 1); r.onupgradeneeded = () => r.result.createObjectStore('banco'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -611,6 +644,7 @@ async function open() {
   SQL ??= await initSqlJs({ locateFile: f => './' + f });
   const old = await io('readonly', s => s.get('dados')), db = openDb(old);
   if (!db.get('SELECT 1 FROM users')) { await seedDemo(db); await save(); }
+  if (await seedSales(db)) await save();
   await photos(db).catch(e => console.warn('fotos', e));
   handler = createApp({ db, demo: true });
 }

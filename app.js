@@ -20,7 +20,7 @@ const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 
 let search = '', upcoming = 0;
 const blank = pro => ({ step: 1, services: [], pro: pro ?? null, day: null, start: null, part: null, remind: null });
-let cfg, user, draft = blank(), agendaDay;
+let cfg, user, draft = blank(), agendaDay, earn = { period: 'week', day: null };
 
 async function api(method, path, body) {
   let r; try { r = await fetch('/api' + path, { method, headers: body || method !== 'GET' ? { 'Content-Type': 'application/json' } : {}, body: method === 'GET' ? undefined : JSON.stringify(body || {}) }); }
@@ -32,9 +32,9 @@ async function api(method, path, body) {
 }
 let timer; function toast(m) { const t = $('#toast'); t.textContent = m; t.className = 'on'; clearTimeout(timer); timer = setTimeout(() => t.className = '', 3800); }
 
-const icon = { horarios: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2', inicio: 'M4 11l8-7 8 7v9H4zM10 20v-6h4v6', agendar: 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5', clube: 'M12 4l2.5 5 5.5.8-4 3.900 1 5.500-5-2.700-5 2.700 1-5.500-4-3.900 5.500-.800z', conta: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c1-5 4-6 8-6s7 1 8 6',
+const icon = { ganhos: 'M4 20h16M7 20v-7M12 20V5M17 20v-10', horarios: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2', inicio: 'M4 11l8-7 8 7v9H4zM10 20v-6h4v6', agendar: 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5', clube: 'M12 4l2.5 5 5.5.8-4 3.900 1 5.500-5-2.700-5 2.700 1-5.500-4-3.900 5.500-.800z', conta: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c1-5 4-6 8-6s7 1 8 6',
   agenda: 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5', balcao: 'M3 10h18v10H3zM6 10V5h12v5M8 15h8', ajustes: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6' };
-const TABS = { client: [['inicio', 'Início'], ['agendar', 'Agendar'], ['horarios', 'Horários'], ['clube', 'Clube'], ['conta', 'Perfil']], admin: [['agenda', 'Agenda'], ['balcao', 'Balcão'], ['ajustes', 'Ajustes'], ['conta', 'Perfil']] };
+const TABS = { client: [['inicio', 'Início'], ['agendar', 'Agendar'], ['horarios', 'Horários'], ['clube', 'Clube'], ['conta', 'Perfil']], admin: [['agenda', 'Agenda'], ['balcao', 'Balcão'], ['ganhos', 'Ganhos'], ['ajustes', 'Ajustes'], ['conta', 'Perfil']] };
 const shell = (tab, body, view = tab) => h`<div class="shell v-${view} ${user.role === 'admin' ? 'owner' : ''}"><div class="floor"></div><main>${body}</main></div>
 <nav aria-label="Principal"><p class="brand">Cadeira Livre</p><div><i class="glide" aria-hidden="true"></i>${TABS[user.role].map(([k, n]) => h`<a href="#${k}" ${new Raw(k === tab ? 'aria-current="page"' : '')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon[k]}"/></svg>${n}${k === 'horarios' && upcoming > 0 && h`<span class="badge" aria-label="${plural(upcoming, 'marcado', 'marcados')}">${upcoming}</span>`}</a>`)}</div></nav>`;
 const btn = (act, label, cls = '', data = {}) => h`<button type="button" class="btn ${cls}" data-act="${act}" ${Object.entries(data).map(([k, v]) => h`data-${k}="${v}" `)}>${label}</button>`;
@@ -209,6 +209,23 @@ const views = {
     return shell('balcao', h`<h1>Balcão</h1><p class="lead">O que receber e o que entregar.</p>${box('Planos a receber', d.purchases, p => [p.name, h`<strong class="num price">${money(p.price_cents)}</strong>`, [btn('purchase', 'Recebi, ativar', 'main', { id: p.id, to: 'confirm' }), btn('purchase', 'Recusar', 'line danger', { id: p.id, to: 'cancel' })]], 'Nenhum plano esperando pagamento.')}
       ${box('Prêmios a entregar', d.redemptions, r => [h`${r.name}, troca nº ${r.id}`, '', btn('deliver', 'Entreguei', 'main', { id: r.id })], 'Nenhum prêmio esperando entrega.')}`);
   },
+  async ganhos() {
+    const d = await api('GET', `/admin/earnings?period=${earn.period}&day=${earn.day || cfg.today}`); earn.day = d.day; cfg.today = d.today;
+    const sum = (l, k) => l.reduce((n, x) => n + x[k], 0), visits = sum(d.days, 'visits'), plans = sum(d.days, 'plans'), count = sum(d.days, 'count'), here = d.from <= d.today && d.to >= d.today;
+    const dm = x => date(x, { day: 'numeric', month: 'long' }), title = { day: () => longDay(d.day), week: () => here ? 'Esta semana' : `${+d.from.slice(8)} a ${+d.to.slice(8)} ${date(d.to, { month: 'short' }).replace('.', '')}`, month: () => cap(date(d.from, { month: 'long' })) }[d.period]();
+    const under = { day: cap(dm(d.day)), week: here ? `${dm(d.from)} a ${dm(d.to)}` : cap(date(d.to, { month: 'long', year: 'numeric' })), month: here ? 'Este mês' : d.from.slice(0, 4) }[d.period];
+    // Na semana, uma barra por dia. No mês, uma por semana.
+    const bars = []; for (const x of d.days) { const w = new Date(x.day + 'T12:00').getDay(); if (d.period === 'week' || !bars.length || w === 1) bars.push({ from: x.day, to: x.day, cents: 0 }); const b = bars.at(-1); b.to = x.day; b.cents += x.visits + x.plans; }
+    const top = Math.max(...bars.map(b => b.cents)), brief = c => c >= 1e6 ? (c / 1e5).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' mil' : Math.round(c / 100).toLocaleString('pt-BR');
+    const steps = [['day', 'Dia'], ['week', 'Semana'], ['month', 'Mês']], arrow = (v, l, p) => h`<button type="button" class="round" data-act="earnShift" data-v="${v}" aria-label="${l}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${p}"/></svg></button>`;
+    return shell('ganhos', h`<div class="day-head"><div class="grow"><h1>${title}</h1><p class="muted">${under}</p></div>${!here && btn('earnNow', 'Hoje', 'line mini')}${arrow(-1, 'Período anterior', 'M15 5l-7 7 7 7')}${arrow(1, 'Próximo período', 'M9 5l7 7-7 7')}</div>
+      <div class="parts" role="group" aria-label="Período">${steps.map(([k, n]) => h`<button type="button" data-act="earnBy" data-v="${k}" aria-pressed="${String(k === d.period)}">${n}</button>`)}</div>
+      <div class="card earn"><p class="muted">Recebido</p><strong class="total num">${money(visits + plans)}</strong><dl><div><dt>Serviços <span class="muted small">${plural(count, 'atendimento', 'atendimentos')}</span></dt><dd class="num">${money(visits)}</dd></div><div><dt>Planos <span class="muted small">${plural(d.planCount, 'venda', 'vendas')}</span></dt><dd class="num">${money(plans)}</dd></div></dl></div>
+      ${d.to >= d.today && h`<div class="card due"><div class="grow"><h3>Ainda marcado</h3><p class="small muted">${d.expected.n ? plural(d.expected.n, 'horário', 'horários') + ', pelo preço de tabela' : 'Nenhum horário por vir neste período'}</p></div><strong class="num">${money(d.expected.cents)}</strong></div>`}
+      ${d.late.n > 0 && h`<div class="card due late"><div class="grow"><h3>${plural(d.late.n, 'horário passou', 'horários passaram')} sem conclusão</h3><p class="small muted">Só entram no recebido depois que você concluir.</p></div>${btn('earnLate', 'Ver', 'line mini', { v: d.late.first })}</div>`}
+      ${d.period !== 'day' && h`<section><h2>${d.period === 'week' ? 'Por dia' : 'Por semana'}</h2>${top ? h`<p class="small muted">Recebido em reais. Toque em uma barra para abrir.</p><div class="bars">${bars.map(b => { const wk = d.period === 'week', name = wk ? cap(date(b.from, { weekday: 'long', day: 'numeric', month: 'long' })) : `Semana de ${+b.from.slice(8)} a ${dm(b.to)}`; return h`<button type="button" data-act="earnOpen" data-v="${b.from}" title="${name}: ${money(b.cents)}" aria-label="${name}, ${money(b.cents)}"><span class="track"><b class="num">${b.cents ? brief(b.cents) : ''}</b><i data-h="${Math.round(b.cents / top * 1000) / 10}"></i></span><span class="tick ${b.from <= d.today && b.to >= d.today ? 'now' : ''}">${wk ? date(b.from, { weekday: 'short' }).slice(0, 3) : b.from === b.to ? +b.from.slice(8) : +b.from.slice(8) + ' a ' + +b.to.slice(8)}</span></button>`; })}</div>` : h`<p class="muted">Nada recebido neste período.</p>`}</section>`}
+      <section><h2>Por profissional</h2>${d.pros.length ? h`<ul class="list">${d.pros.map(p => h`<li>${ava(p)}<div class="grow"><h3>${p.name}</h3><p class="small muted">${plural(p.n, 'atendimento', 'atendimentos')}</p></div><strong class="num">${money(p.cents)}</strong></li>`)}</ul><p class="small muted">Só serviços. A venda de planos não entra nesta divisão.</p>` : h`<p class="muted">Nenhum atendimento concluído neste período.</p>`}</section>`);
+  },
   async ajustes() {
     const d = setup = await api('GET', '/admin/setup');
     const chev = h`<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>`;
@@ -293,6 +310,10 @@ const acts = {
   cancel: async e => { if (await ask('Cancelar este horário?', 'Ele volta a ficar livre para outros clientes.', 'Cancelar horário', true)) await go(() => api('POST', `/appointments/${e.id}/cancel`), 'Horário cancelado.'); },
   redeem: async e => { if (await ask(e.name, `Trocar ${e.cost} pontos por este prêmio? Você retira no balcão.`, 'Trocar')) await go(() => api('POST', `/rewards/${e.id}/redeem`), 'Troca feita. Retire no balcão.'); },
   plan: async e => { if (await ask(e.name, `O pagamento de ${money(+e.price)} é feito na barbearia. O plano começa a valer quando ela confirmar.`, 'Pedir')) await go(() => api('POST', `/plans/${e.id}/request`), 'Plano pedido.'); },
+  earnBy: e => { earn.period = e.v; return render(); }, earnNow: () => { earn.day = null; return render(); },
+  earnShift: e => { const n = +e.v, d = earn.day; earn.day = earn.period === 'month' ? n < 0 ? plus(d.slice(0, 8) + '01', -1) : plus(d.slice(0, 8) + '01', 32) : plus(d, n * (earn.period === 'week' ? 7 : 1)); return render(); },
+  earnOpen: e => { earn = { period: earn.period === 'month' ? 'week' : 'day', day: e.v }; scrollTo(0, 0); return render(); },
+  earnLate: e => { agendaDay = e.v; location.hash = 'agenda'; },
   toDay: e => { agendaDay = e.v; return render(); },
   today: () => { agendaDay = null; return render(); },
   shift: e => { agendaDay = plus(agendaDay, +e.v); return render(); },
@@ -358,7 +379,7 @@ async function render() {
   if (n !== seq) return;
   const scroll = $('#days')?.scrollLeft, ae = document.activeElement?.dataset, same = shown === key, wasPage = shown?.startsWith('conta/'), page = key !== tab;
   if (page && !same && !wasPage) { fromList = shown === 'conta'; listY = fromList ? scrollY : 0; }
-  $('#app').innerHTML = out; filter();
+  $('#app').innerHTML = out; filter(); for (const i of document.querySelectorAll('[data-h]')) i.style.height = i.dataset.h + '%';
   if (same) { if (scroll && $('#days')) $('#days').scrollLeft = scroll; if (ae?.act) [...document.querySelectorAll(`[data-act="${ae.act}"]`)].find(b => b.dataset.v === ae.v && b.dataset.id === ae.id)?.focus({ preventScroll: true }); if (tapped && Date.now() - tapped.t < 1500) { const { act, v, id } = tapped; tapped = null; pop([...document.querySelectorAll(`#app [data-act="${act}"]`)].find(b => b.dataset.v === v && b.dataset.id === id)); } }
   else { scrollTo(0, wasPage && key === 'conta' ? listY : 0); $('main')?.classList.add(page ? 'push' : wasPage && key === 'conta' ? 'pull' : 'enter'); }
   shown = key; glide();

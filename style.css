@@ -445,3 +445,14 @@ dialog .opts .btn,dialog .opts .btn:last-child{border-radius:999px}
   main.pull{animation:pull .34s cubic-bezier(.2,.9,.3,1)}@keyframes pull{from{opacity:0;transform:translateX(-40px)}}
 }
 #app{overflow-x:clip}
+
+/* Ganhos */
+.earn{padding:22px}.earn>p{margin:0}.earn .total{display:block;font:500 2.7rem/1.15 ui-serif,"New York",Georgia,serif;font-variant-numeric:lining-nums;letter-spacing:-.02em;overflow-wrap:anywhere}
+.earn dl{margin:18px 0 0}.earn dl>div{display:flex;justify-content:space-between;gap:12px;padding:12px 0 0}.earn dl>div+div{margin-top:12px;border-top:1px solid var(--linha)}.earn dt .small{margin-left:6px}.earn dd{margin:0;font-weight:600}
+.due{display:flex;align-items:center;gap:14px;padding:16px 22px}.due h3,.due p{margin:0}.due.late{border-color:var(--suave)}
+.bars{display:flex;gap:2px;margin-top:16px}.bars button{flex:1;min-width:0;display:grid;gap:8px;padding:0;border:0;background:none;color:var(--suave);font:inherit;font-size:.78rem;cursor:pointer;border-radius:12px}
+.track{height:170px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px;padding-top:24px;border-bottom:1px solid var(--linha)}.track b{color:var(--tinta);font-weight:550;font-size:.8rem;white-space:nowrap}
+.track i{flex:none;width:24px;max-width:70%;border-radius:4px 4px 0 0;background:var(--azulejo)}.tick.now{color:var(--tinta);font-weight:700}
+@media (hover:hover){.bars button:hover i{opacity:.75}}
+@media (prefers-reduced-motion:no-preference){main.enter .track i{transform-origin:bottom;animation:cresce .5s cubic-bezier(.2,.9,.3,1)}@keyframes cresce{from{transform:scaleY(0)}}.bars button:active i{opacity:.6}}
+@media (min-width:1000px){#app .v-ganhos main{max-width:760px}}
