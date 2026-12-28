@@ -335,3 +335,17 @@ nav{background:var(--fundo)}nav::after{background:var(--fundo)}nav svg{stroke-wi
 .chips button[aria-pressed=true]{background:var(--azulejo);border-color:var(--azulejo);color:var(--fundo);font-weight:600}
 .alerts{flex-wrap:nowrap}.alerts .btn{margin:0;padding:0;min-height:44px;flex:none}
 input[type=checkbox]{accent-color:var(--azulejo)}
+
+/* Abertura */
+#splash{display:none}
+.abrindo body{overflow:hidden}
+.abrindo #splash{display:grid;place-content:center;justify-items:center;gap:22px;position:fixed;inset:0;z-index:100;background:var(--fundo);color:var(--tinta);transition:opacity .36s ease-out}
+#splash.sai{opacity:0}
+#splash svg{width:124px;height:124px;fill:none;stroke:currentColor;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;transition:transform .36s ease-out}
+#splash.sai svg{transform:translateY(-10px)}
+#splash path{stroke-dasharray:1 2;animation:traco .5s ease-in-out backwards}
+#splash path:nth-child(2){animation-delay:.18s}#splash path:nth-child(3){animation-delay:.36s;animation-duration:.6s}#splash path:nth-child(4){animation-delay:.72s;animation-duration:.4s}#splash path:nth-child(5){animation-delay:.95s;animation-duration:.25s}
+@keyframes traco{from{stroke-dashoffset:1.05;opacity:0}12%{opacity:1}}
+#splash p{font:500 1.75rem/1.15 ui-serif,"New York",Georgia,serif;letter-spacing:-.015em;animation:nome .5s .85s ease-out backwards}
+@keyframes nome{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){#splash path,#splash p{animation:none}#splash,#splash svg{transition:none}}

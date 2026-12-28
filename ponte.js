@@ -16,6 +16,6 @@ addEventListener('click', async e => {
   const l = document.createElement('a'); l.href = URL.createObjectURL(new Blob([text], { type })); l.download = 'agendamento.ics'; l.click();
 }, true);
 // Versão nova publicada: recarrega ao voltar para o app, sem interromper quem está no meio de algo.
-const mine = 'bcfb9237c7';
+const mine = 'fe364347e3';
 const check = async () => { try { const v = (await (await net('./versao.json', { cache: 'no-store' })).json()).v; if (v !== mine && sessionStorage.getItem('tentou') !== v && !document.querySelector('dialog[open],details[open]') && !location.hash.startsWith('#agendar')) { sessionStorage.setItem('tentou', v); location.reload(); } } catch {} };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); }); setTimeout(check, 3000);
