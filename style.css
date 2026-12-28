@@ -349,3 +349,38 @@ input[type=checkbox]{accent-color:var(--azulejo)}
 #splash p{font:500 1.75rem/1.15 ui-serif,"New York",Georgia,serif;letter-spacing:-.015em;animation:nome .5s .85s ease-out backwards}
 @keyframes nome{from{opacity:0}}
 @media (prefers-reduced-motion:reduce){#splash path,#splash p{animation:none}#splash,#splash svg{transition:none}}
+
+/* Painel do dono */
+.sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}.sec-head+.menu,.sec-head+p{margin-top:8px}
+.btn.mini{min-height:44px;padding:0 16px;font-size:.9rem;margin:0;flex:none;white-space:nowrap}
+.line-item{display:flex;align-items:center;gap:14px;width:100%;min-height:68px;padding:12px 16px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.line-item .grow{min-width:0;overflow-wrap:anywhere}.line-item .small{display:block;margin-top:2px}.line-item .ava{width:46px;height:46px;flex:none}
+.line-item:active{background:var(--barra)}
+.sheet-top{display:flex;align-items:center;gap:16px}.sheet-top .grow{min-width:0;overflow-wrap:anywhere}.sheet-top h2{font-size:1.3rem;margin:0}.sheet-top .ava{width:68px;height:68px;font-size:1.6rem;flex:none}
+.opts{margin:20px 0}.opts .btn{display:flex;justify-content:flex-start;width:100%;min-height:54px;margin:0;padding:0 2px;border:0;border-top:1px solid var(--linha);border-radius:0;background:none;color:var(--tinta);font-weight:500;text-align:left}
+.opts .btn:last-child{border-bottom:1px solid var(--linha)}.opts .btn.danger{color:var(--erro)}
+.day-head{display:flex;align-items:center;gap:8px}.day-head .grow{min-width:0}.day-head h1{margin:0;overflow-wrap:anywhere}
+.round{width:44px;height:44px;flex:none;display:grid;place-items:center;padding:0;border:1px solid var(--linha);border-radius:50%;background:none;color:var(--tinta);cursor:pointer}
+.round svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.pro-head{display:flex;align-items:center;gap:12px}.pro-head h2{flex:1;margin:0}.pro-head .ava{width:38px;height:38px;flex:none}
+.appt .at{display:flex;align-items:baseline;gap:8px;margin-bottom:10px}.appt .at strong{font:500 1.7rem/1 ui-serif,"New York",Georgia,serif}
+.guest .grow{min-width:0;overflow-wrap:anywhere}
+@media (max-width:480px){.list>li:has(>.row){flex-wrap:wrap}}
+
+.menu>.line-item+.line-item{border-top:1px solid var(--linha)}
+.line-item .ava,.sheet-top .ava,.pro-head .ava,.desk .ava{border:1px solid var(--linha)}span.ava{background:color-mix(in srgb,var(--tinta) 6%,var(--louca))}
+.opts .btn{align-items:center;line-height:1.3}
+.week{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:20px}
+.week button{display:grid;justify-items:center;gap:5px;padding:10px 0 9px;border:1px solid transparent;border-radius:14px;background:none;color:var(--suave);font:inherit;font-size:.78rem;cursor:pointer}
+.week strong{font:500 1.2rem/1 ui-serif,"New York",Georgia,serif;font-variant-numeric:lining-nums;color:var(--tinta)}
+.week .now{border-color:var(--linha)}.week [aria-pressed=true]{background:var(--azulejo);border-color:var(--azulejo);color:var(--sobre)}.week [aria-pressed=true] strong{color:inherit}
+.day-nums{margin-top:18px}.day-nums small{font-size:.9rem;color:var(--suave)}
+.agenda{gap:22px}.appt .at .small{font-family:inherit}.appt .at strong,.price{font-variant-numeric:lining-nums}
+.desk{background:var(--louca);border:1px solid var(--borda);border-radius:16px;padding:18px;margin-top:10px}.desk .actions{margin-top:16px}.desk .actions .btn{flex:1;margin:0}
+.desk .price{font:500 1.25rem/1 ui-serif,"New York",Georgia,serif;white-space:nowrap}
+.desk.calm{display:flex;align-items:center;gap:14px}.calm svg{width:22px;height:22px;flex:none;fill:none;stroke:var(--ok);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.count{min-width:28px;height:28px;padding:0 8px;display:grid;place-items:center;border-radius:14px;background:var(--azulejo);color:var(--sobre);font-size:.85rem;font-weight:600}
+@media (max-width:699px){dialog:has(.sheet){margin:auto auto 0;width:100%;max-width:100%;border-radius:24px 24px 0 0;padding-bottom:calc(24px + env(safe-area-inset-bottom));animation:sobe .24s ease-out}@keyframes sobe{from{transform:translateY(40%);opacity:0}}}
+@media (prefers-reduced-motion:reduce){dialog:has(.sheet){animation:none}}
+.desk strong.price,.appt .at strong.num{font-variant-numeric:lining-nums}
+.appt .at span.num{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-variant-numeric:lining-nums}

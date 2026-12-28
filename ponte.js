@@ -15,7 +15,7 @@ addEventListener('click', async e => {
   if (navigator.serviceWorker?.controller) { const u = new URL('./agendamento.ics', location.href); await (await caches.open('agenda')).put(u.pathname, new Response(text, { headers: { 'Content-Type': type, 'Content-Disposition': 'attachment; filename="agendamento.ics"' } })); location.href = u.href; return; }
   const l = document.createElement('a'); l.href = URL.createObjectURL(new Blob([text], { type })); l.download = 'agendamento.ics'; l.click();
 }, true);
-// Versão nova publicada: recarrega ao voltar para o app, sem interromper quem está no meio de algo.
-const mine = '62bed1aceb';
-const check = async () => { try { const v = (await (await net('./versao.json', { cache: 'no-store' })).json()).v; if (v !== mine && sessionStorage.getItem('tentou') !== v && !document.querySelector('dialog[open],details[open]') && !location.hash.startsWith('#agendar')) { sessionStorage.setItem('tentou', v); location.reload(); } } catch {} };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); }); setTimeout(check, 3000);
+// Versão nova publicada: recarrega sozinho em segundos, sem interromper quem está no meio de algo.
+const mine = '7448651f42';
+const check = async () => { try { const v = (await (await net('./versao.json?t=' + Date.now(), { cache: 'no-store' })).json()).v; if (v !== mine && Date.now() - (sessionStorage.getItem('tentou') || 0) > 60000 && !document.querySelector('dialog[open],details[open]') && !document.activeElement?.matches('input,select,textarea') && !location.hash.startsWith('#agendar')) { sessionStorage.setItem('tentou', Date.now()); location.reload(); } } catch {} };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); }); setTimeout(check, 3000); setInterval(() => { if (!document.hidden) check(); }, 15000);
