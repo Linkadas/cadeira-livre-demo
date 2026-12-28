@@ -160,6 +160,13 @@ function openDb(path) {
   raw.exec(`CREATE TABLE IF NOT EXISTS cut_photos(
     id INTEGER PRIMARY KEY AUTOINCREMENT, appointment_id INTEGER NOT NULL REFERENCES appointments(id), bytes BLOB NOT NULL, created INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS cut_appt ON cut_photos(appointment_id);`);
+  const has = (t, c) => raw.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
+  // step: intervalo da lista de horários. times: lista escolhida à mão, ou vazio para usar a lista do intervalo.
+  if (!has('hours', 'step')) raw.exec('ALTER TABLE hours ADD COLUMN step INTEGER NOT NULL DEFAULT 15');
+  if (!has('hours', 'times')) raw.exec("ALTER TABLE hours ADD COLUMN times TEXT NOT NULL DEFAULT ''");
+  // pro_id: conta de barbeiro, que só mexe no que é dele. party: horários marcados juntos.
+  if (!has('users', 'pro_id')) raw.exec('ALTER TABLE users ADD COLUMN pro_id INTEGER NOT NULL DEFAULT 0');
+  if (!has('appointments', 'party')) raw.exec('ALTER TABLE appointments ADD COLUMN party INTEGER NOT NULL DEFAULT 0');
   const cache = new Map();
   const st = sql => { if (!cache.has(sql)) cache.set(sql, raw.prepare(sql)); return cache.get(sql); };
   return {
@@ -179,7 +186,7 @@ function openDb(path) {
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
-const STEP = 15, HORIZON = 30, MAX_OPEN = 5, SESSION_MS = 30 * 864e5;
+const STEPS = [5, 10, 15, 20, 30, 40, 45, 60], MAX_WAIT = 120, HORIZON = 30, MAX_OPEN = 5, SESSION_MS = 30 * 864e5;
 const REMIND = [10, 15, 30, 60, 120, 180, 1440, 2880]; // minutos antes do horário
 
 class Fail extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -198,7 +205,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     if (++hit.n > 10) throw new Fail(429, 'Muitas tentativas. Espere 15 minutos e tente de novo.');
   };
   const today = () => local(now()).day;
-  const publicUser = u => ({ id: u.id, name: u.name, phone: u.phone, email: u.email, role: u.role, birthday: u.birthday, note: u.note, fav_pro: u.fav_pro, reminders: JSON.parse(u.reminders),
+  const publicUser = u => ({ id: u.id, name: u.name, phone: u.phone, email: u.email, role: u.role, pro_id: u.pro_id, birthday: u.birthday, note: u.note, fav_pro: u.fav_pro, reminders: JSON.parse(u.reminders),
     photo: db.get('SELECT v FROM user_photos WHERE user_id=?', u.id)?.v || null });
   const jpeg = v => { const b = Buffer.from(typeof v === 'string' ? v : '', 'base64'); if (b.length < 100 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) bad('Envie uma foto em JPEG.'); return b; };
   const sendJpeg = (c, row) => { if (!row) throw new Fail(404, 'Foto não encontrada.'); c.res.setHeader('Content-Type', 'image/jpeg'); c.res.setHeader('Cache-Control', 'private, max-age=86400'); return Buffer.from(row.bytes); };
@@ -238,25 +245,48 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     db.run('DELETE FROM service_pros WHERE service_id=?', serviceId);
     if (new Set(ids).size < all.length) for (const i of new Set(ids)) db.run('INSERT INTO service_pros VALUES(?,?)', serviceId, i);
   }
-  function slots(proId, day, minutes) {
+  // Expediente de um dia: horas em que alguém pode começar e trechos ainda livres.
+  function dayGrid(proId, day) {
     const n = local(now());
-    if (!validDay(day) || day < n.day || day > addDays(n.day, HORIZON)) return [];
+    if (!validDay(day) || day < n.day || day > addDays(n.day, HORIZON)) return null;
     const h = db.get('SELECT h.* FROM hours h JOIN pros p ON p.id=h.pro_id WHERE h.pro_id=? AND h.weekday=? AND p.active=1', proId, weekday(day));
-    if (!h) return [];
+    if (!h) return null;
     const busy = [
       ...db.all("SELECT start_min s,end_min e FROM appointments WHERE pro_id=? AND day=? AND status IN('booked','done')", proId, day),
       ...db.all('SELECT start_min s,end_min e FROM blocks WHERE pro_id=? AND day=?', proId, day)];
     if (h.break_start !== null) busy.push({ s: h.break_start, e: h.break_end });
-    const out = [];
-    for (let s = h.start_min; s + minutes <= h.end_min; s += STEP)
-      if ((day > n.day || s > n.min) && !busy.some(b => b.s < s + minutes && b.e > s)) out.push(s);
+    const starts = h.times ? JSON.parse(h.times) : Array.from({ length: Math.ceil((h.end_min - h.start_min) / h.step) }, (_, k) => h.start_min + k * h.step);
+    return { custom: !!h.times, starts: starts.filter(s => day > n.day || s > n.min), open: (s, e) => s >= h.start_min && e <= h.end_min && !busy.some(b => b.s < e && b.e > s) };
+  }
+  // Repetir um serviço quer dizer mais de uma pessoa. Cada uma faz os seus serviços em sequência.
+  function people(sv) {
+    const out = [], seen = new Map();
+    for (const s of sv) { const k = seen.get(s.id) || 0; seen.set(s.id, k + 1); (out[k] ??= []).push(s); }
+    return out.map(l => ({ services: l, minutes: l.reduce((n, s) => n + s.minutes, 0) }));
+  }
+  // Encaixa cada pessoa logo depois da anterior ou, se houver alguém marcado no meio, no próximo horário da lista.
+  function fit(g, group, start) {
+    const out = []; let at = start;
+    for (const [k, p] of group.entries()) {
+      const free = s => g.open(s, s + p.minutes);
+      const s = k === 0 || !g.custom || g.starts.includes(at) ? (free(at) ? at : k === 0 ? undefined : g.starts.find(x => x > at && free(x))) : g.starts.find(x => x > at && free(x));
+      if (s === undefined || s - at > MAX_WAIT) return null;
+      out.push({ start: s, end: at = s + p.minutes, services: p.services });
+    }
     return out;
   }
+  function plansFor(proId, day, sv) {
+    const g = dayGrid(proId, day), group = people(sv); if (!g) return [];
+    return g.starts.map(s => fit(g, group, s)).filter(Boolean);
+  }
+  // Conta de barbeiro só alcança o que é dele. A do dono alcança tudo.
+  const own = (c, pro) => { if (c.user.pro_id && c.user.pro_id !== pro) throw new Fail(403, 'Isto é de outro profissional.'); };
+  const dropAccess = pro => { for (const u of db.all('SELECT id FROM users WHERE pro_id=?', pro)) { db.run('DELETE FROM sessions WHERE user_id=?', u.id); db.run('DELETE FROM user_photos WHERE user_id=?', u.id); db.run('DELETE FROM users WHERE id=?', u.id); } };
   const withItems = rows => rows.map(a => ({ ...a, items: db.all('SELECT id,name,minutes,price_cents,points,covered_by FROM appointment_items WHERE appointment_id=? ORDER BY id', a.id) }));
   const cutsOf = id => db.all('SELECT id FROM cut_photos WHERE appointment_id=? ORDER BY id', id).map(p => p.id);
   // Só a barbearia e o próprio cliente alcançam a foto de um corte.
-  const cutPhoto = c => db.get('SELECT p.id,p.bytes FROM cut_photos p JOIN appointments a ON a.id=p.appointment_id WHERE p.id=? AND (?=1 OR a.user_id=?)', c.id, c.user.role === 'admin' ? 1 : 0, c.user.id) || (() => { throw new Fail(404, 'Foto não encontrada.'); })();
-  const cutOf = c => { const a = db.get("SELECT id,day FROM appointments WHERE id=? AND status IN('booked','done')", c.id); if (!a) throw new Fail(404, 'Atendimento não encontrado.'); if (a.day > today()) throw new Fail(409, 'Este atendimento ainda não aconteceu.'); return a; };
+  const cutPhoto = c => db.get('SELECT p.id,p.bytes,a.pro_id FROM cut_photos p JOIN appointments a ON a.id=p.appointment_id WHERE p.id=? AND (?=1 OR a.user_id=?)', c.id, c.user.role === 'admin' ? 1 : 0, c.user.id) || (() => { throw new Fail(404, 'Foto não encontrada.'); })();
+  const cutOf = c => { const a = db.get("SELECT id,day,pro_id FROM appointments WHERE id=? AND status IN('booked','done')", c.id); if (!a) throw new Fail(404, 'Atendimento não encontrado.'); own(c, a.pro_id); if (a.day > today()) throw new Fail(409, 'Este atendimento ainda não aconteceu.'); return a; };
   const balance = uid => db.get('SELECT COALESCE(SUM(delta),0) n FROM points_ledger WHERE user_id=?', uid).n;
   const purchasesOf = uid => db.all(`SELECT p.*, s.name service, p.credits-(SELECT COUNT(*) FROM appointment_items i WHERE i.covered_by=p.id) remaining
     FROM purchases p JOIN services s ON s.id=p.service_id WHERE p.user_id=? AND p.status<>'cancelled' ORDER BY p.id DESC`, uid);
@@ -320,7 +350,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     'GET /api/me/photo': ['any', c => sendJpeg(c, db.get('SELECT bytes FROM user_photos WHERE user_id=?', c.user.id))],
     'PUT /api/me/photo': ['any', c => { db.run('INSERT INTO user_photos VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET bytes=excluded.bytes,v=excluded.v', c.user.id, jpeg(c.body.data), now()); return { ok: true }; }, 2e6],
     'DELETE /api/me/photo': ['any', c => { db.run('DELETE FROM user_photos WHERE user_id=?', c.user.id); return { ok: true }; }],
-    'GET /api/admin/client-photo/:id': ['admin', c => sendJpeg(c, db.get('SELECT bytes FROM user_photos WHERE user_id=?', c.id))],
+    'GET /api/admin/client-photo/:id': ['staff', c => sendJpeg(c, db.get('SELECT bytes FROM user_photos WHERE user_id=?', c.id))],
     'POST /api/me/logout-others': ['any', c => { db.run('DELETE FROM sessions WHERE user_id=? AND token_hash<>?', c.user.id, sha(c.token)); return { ok: true }; }],
     // Apaga os dados pessoais. Os atendimentos ficam sem nome, para o caixa da barbearia continuar certo.
     'POST /api/me/delete': ['client', async c => {
@@ -349,7 +379,8 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     'GET /api/slots': ['any', c => {
       const sv = pickServices((c.q.get('services') || '').split(',').map(Number));
       const pro = Number(c.q.get('pro'));
-      return { slots: canDo(pro, sv) ? slots(pro, c.q.get('day'), sv.reduce((n, s) => n + s.minutes, 0)) : [] };
+      const plans = canDo(pro, sv) ? plansFor(pro, c.q.get('day'), sv) : [];
+      return { slots: plans.map(p => p[0].start), plans: plans[0]?.length > 1 ? Object.fromEntries(plans.map(p => [p[0].start, p.map(x => ({ start: x.start, end: x.end, services: x.services.map(s => s.id) }))])) : {} };
     }],
     'GET /api/overview': ['client', c => {
       const appts = withItems(db.all('SELECT a.*,p.name pro FROM appointments a JOIN pros p ON p.id=a.pro_id WHERE user_id=? ORDER BY day DESC,start_min DESC LIMIT 200', c.user.id));
@@ -368,24 +399,32 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     }],
     'POST /api/appointments': ['client', c => {
       const sv = pickServices(c.body.services), pro = int(c.body.pro, 'profissional', 1, 1e9), start = int(c.body.start, 'horário', 0, 1439), day = c.body.day;
-      const mins = sv.reduce((n, s) => n + s.minutes, 0), rem = c.body.reminders === undefined ? '' : JSON.stringify(subset(c.body.reminders, REMIND, 'os lembretes'));
+      const rem = c.body.reminders === undefined ? '' : JSON.stringify(subset(c.body.reminders, REMIND, 'os lembretes'));
       return db.tx(() => {
         if (!canDo(pro, sv)) throw new Fail(409, 'Este profissional não faz um dos serviços escolhidos.');
-        if (!slots(pro, day, mins).includes(start)) throw new Fail(409, 'Este horário acabou de ser ocupado. Escolha outro.');
+        const plan = plansFor(pro, day, sv).find(p => p[0].start === start); if (!plan) throw new Fail(409, 'Este horário acabou de ser ocupado. Escolha outro.');
         if (db.get("SELECT COUNT(*) n FROM appointments WHERE user_id=? AND status='booked' AND day>=?", c.user.id, today()).n >= MAX_OPEN) throw new Fail(409, `Você já tem ${MAX_OPEN} horários marcados.`);
-        const id = Number(db.run('INSERT INTO appointments(user_id,pro_id,day,start_min,end_min,created,reminders) VALUES(?,?,?,?,?,?,?)', c.user.id, pro, day, start, start + mins, now(), rem).lastInsertRowid);
-        for (const s of sv) db.run('INSERT INTO appointment_items(appointment_id,service_id,name,minutes,price_cents,points) VALUES(?,?,?,?,?,?)', id, s.id, s.name, s.minutes, s.price_cents, s.points);
-        return { id };
+        // Quem fica em sequência entra no mesmo agendamento. Um intervalo no meio abre outro.
+        const parts = []; for (const p of plan) { const last = parts.at(-1); if (last && last.end === p.start) { last.end = p.end; last.services.push(...p.services); } else parts.push({ ...p, services: [...p.services] }); }
+        const ids = parts.map(p => {
+          const id = Number(db.run('INSERT INTO appointments(user_id,pro_id,day,start_min,end_min,created,reminders) VALUES(?,?,?,?,?,?,?)', c.user.id, pro, day, p.start, p.end, now(), rem).lastInsertRowid);
+          for (const s of p.services) db.run('INSERT INTO appointment_items(appointment_id,service_id,name,minutes,price_cents,points) VALUES(?,?,?,?,?,?)', id, s.id, s.name, s.minutes, s.price_cents, s.points);
+          return id;
+        });
+        if (ids.length > 1) for (const id of ids) db.run('UPDATE appointments SET party=? WHERE id=?', ids[0], id);
+        return { id: ids[0], ids, starts: parts.map(p => p.start) };
       });
     }],
     'PUT /api/appointments/:id/reminders': ['client', c => changed(db.run("UPDATE appointments SET reminders=? WHERE id=? AND status='booked'", JSON.stringify(subset(c.body.reminders, REMIND, 'os lembretes')), mine(c).id), 'Este agendamento não está mais marcado.')],
     'POST /api/appointments/:id/confirm': ['client', c => {
       const a = mine(c), n = local(now());
       if (a.day < n.day || (a.day === n.day && a.end_min <= n.min)) throw new Fail(409, 'Este horário já passou.');
-      return changed(db.run("UPDATE appointments SET confirmed=1 WHERE id=? AND status='booked'", a.id), 'Este agendamento não está mais marcado.');
+      const r = changed(db.run("UPDATE appointments SET confirmed=1 WHERE id=? AND status='booked'", a.id), 'Este agendamento não está mais marcado.');
+      if (a.party) db.run("UPDATE appointments SET confirmed=1 WHERE party=? AND user_id=? AND status='booked'", a.party, a.user_id);
+      return r;
     }],
     // O dono marca quando o cliente confirma por telefone.
-    'POST /api/admin/confirm/:id': ['admin', c => changed(db.run("UPDATE appointments SET confirmed=1 WHERE id=? AND status='booked'", c.id), 'Este agendamento não está mais marcado.')],
+    'POST /api/admin/confirm/:id': ['staff', c => (own(c, db.get('SELECT pro_id p FROM appointments WHERE id=?', c.id)?.p), changed)(db.run("UPDATE appointments SET confirmed=1 WHERE id=? AND status='booked'", c.id), 'Este agendamento não está mais marcado.')],
     'POST /api/appointments/:id/cancel': ['client', c => {
       const a = ahead(mine(c));
       return changed(db.run("UPDATE appointments SET status='cancelled' WHERE id=? AND status='booked'", a.id), 'Este agendamento não pode mais ser cancelado.');
@@ -422,11 +461,12 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       return { ok: true };
     })],
 
-    'GET /api/admin/day': ['admin', c => {
+    'GET /api/admin/day': ['staff', c => {
+      const me = c.user.pro_id, only = l => me ? l.filter(x => (x.pro_id ?? x.id) === me) : l;
       const day = c.q.get('day') || today(); if (!validDay(day)) bad('Data inválida.');
-      return { day, today: today(), pros: prosWithPhoto(),
-        appointments: withItems(db.all("SELECT a.*,p.name pro,u.name client,u.phone,u.note,u.birthday,(SELECT v FROM user_photos f WHERE f.user_id=u.id) photo,(SELECT COUNT(*) FROM cut_photos x JOIN appointments y ON y.id=x.appointment_id WHERE y.user_id=u.id) cut_count FROM appointments a JOIN pros p ON p.id=a.pro_id JOIN users u ON u.id=a.user_id WHERE day=? AND status<>'cancelled' ORDER BY start_min,p.name", day)),
-        blocks: db.all('SELECT b.*,p.name pro FROM blocks b JOIN pros p ON p.id=b.pro_id WHERE day=? ORDER BY start_min', day) };
+      return { day, today: today(), pros: only(prosWithPhoto()),
+        appointments: withItems(only(db.all("SELECT a.*,p.name pro,u.name client,u.phone,u.note,u.birthday,(SELECT v FROM user_photos f WHERE f.user_id=u.id) photo,(SELECT COUNT(*) FROM cut_photos x JOIN appointments y ON y.id=x.appointment_id WHERE y.user_id=u.id) cut_count FROM appointments a JOIN pros p ON p.id=a.pro_id JOIN users u ON u.id=a.user_id WHERE day=? AND status<>'cancelled' ORDER BY start_min,p.name", day))),
+        blocks: only(db.all('SELECT b.*,p.name pro FROM blocks b JOIN pros p ON p.id=b.pro_id WHERE day=? ORDER BY start_min', day)) };
     }],
     // Recebido é o que entrou no caixa: atendimentos concluídos e planos pagos no dia da ativação.
     'GET /api/admin/earnings': ['admin', c => {
@@ -441,23 +481,23 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         expected: open(from > today() ? from : today(), to), late: open(from, to < today() ? to : addDays(today(), -1)),
         pros: db.all("SELECT p.id,p.name,(SELECT v FROM photos f WHERE f.kind='pro' AND f.ref=p.id) photo,COUNT(*) n,SUM(a.paid_cents) cents FROM appointments a JOIN pros p ON p.id=a.pro_id WHERE a.status='done' AND a.day BETWEEN ? AND ? GROUP BY p.id ORDER BY cents DESC,p.name", from, to) };
     }],
-    'GET /api/admin/client/:id': ['admin', c => {
+    'GET /api/admin/client/:id': ['staff', c => {
       const u = db.get("SELECT id,name,phone,note,(SELECT v FROM user_photos f WHERE f.user_id=users.id) photo FROM users WHERE id=? AND role='client'", c.id); if (!u) throw new Fail(404, 'Cliente não encontrado.');
       const cuts = withItems(db.all("SELECT a.id,a.day,a.start_min,a.status,a.cut_note,p.name pro FROM appointments a JOIN pros p ON p.id=a.pro_id WHERE a.user_id=? AND a.day<=? AND a.status IN('booked','done') ORDER BY a.day DESC,a.start_min DESC LIMIT 60", u.id, today()));
       for (const a of cuts) a.cuts = cutsOf(a.id);
       return { client: u, cuts };
     }],
-    'POST /api/admin/cut/:id': ['admin', c => {
+    'POST /api/admin/cut/:id': ['staff', c => {
       const a = cutOf(c); if (cutsOf(a.id).length >= 6) throw new Fail(409, 'Cada atendimento guarda até 6 fotos.');
       db.run('INSERT INTO cut_photos(appointment_id,bytes,created) VALUES(?,?,?)', a.id, jpeg(c.body.data), now()); return { ok: true };
     }, 2e6],
-    'PUT /api/admin/cut/:id': ['admin', c => { const a = cutOf(c), note = typeof c.body.note === 'string' ? c.body.note.trim() : ''; if (note.length > 400) bad('A anotação pode ter até 400 letras.'); db.run('UPDATE appointments SET cut_note=? WHERE id=?', note, a.id); return { ok: true }; }],
+    'PUT /api/admin/cut/:id': ['staff', c => { const a = cutOf(c), note = typeof c.body.note === 'string' ? c.body.note.trim() : ''; if (note.length > 400) bad('A anotação pode ter até 400 letras.'); db.run('UPDATE appointments SET cut_note=? WHERE id=?', note, a.id); return { ok: true }; }],
     'GET /api/cut-photo/:id': ['any', c => sendJpeg(c, cutPhoto(c))],
-    'DELETE /api/cut-photo/:id': ['any', c => { db.run('DELETE FROM cut_photos WHERE id=?', cutPhoto(c).id); return { ok: true }; }],
-    'POST /api/admin/appointments/:id/:action': ['admin', c => {
+    'DELETE /api/cut-photo/:id': ['any', c => { const p = cutPhoto(c); own(c, p.pro_id); db.run('DELETE FROM cut_photos WHERE id=?', p.id); return { ok: true }; }],
+    'POST /api/admin/appointments/:id/:action': ['staff', c => {
       const to = { complete: 'done', noshow: 'noshow', cancel: 'cancelled' }[c.action]; if (!to) throw new Fail(404, 'Ação desconhecida.');
       return db.tx(() => {
-        const a = db.get('SELECT * FROM appointments WHERE id=?', c.id); if (!a) throw new Fail(404, 'Agendamento não encontrado.');
+        const a = db.get('SELECT * FROM appointments WHERE id=?', c.id); if (!a) throw new Fail(404, 'Agendamento não encontrado.'); own(c, a.pro_id);
         if (to !== 'cancelled' && a.day > today()) throw new Fail(409, 'Este atendimento ainda não aconteceu.');
         changed(db.run("UPDATE appointments SET status=? WHERE id=? AND status='booked'", to, a.id), 'Este atendimento já foi encerrado.');
         if (to !== 'done') return { ok: true };
@@ -484,7 +524,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     }],
     'POST /api/admin/redemptions/:id/deliver': ['admin', c => changed(db.run('UPDATE redemptions SET delivered=1 WHERE id=? AND delivered=0', c.id), 'Este prêmio já foi entregue.')],
     'GET /api/admin/setup': ['admin', () => ({
-      shop: shop(), services: withPros(db.all('SELECT * FROM services WHERE active=1 ORDER BY name')), pros: prosWithPhoto(), products: db.all('SELECT * FROM products WHERE active=1 ORDER BY name'), hours: db.all('SELECT * FROM hours'),
+      shop: shop(), services: withPros(db.all('SELECT * FROM services WHERE active=1 ORDER BY name')), pros: prosWithPhoto().map(p => ({ ...p, login: db.get('SELECT email FROM users WHERE pro_id=?', p.id)?.email || null })), products: db.all('SELECT * FROM products WHERE active=1 ORDER BY name'), hours: db.all('SELECT * FROM hours'),
       plans: db.all('SELECT p.*,s.name service FROM plans p JOIN services s ON s.id=p.service_id WHERE p.active=1 ORDER BY p.name'), rewards: db.all('SELECT * FROM rewards WHERE active=1 ORDER BY cost'),
       blocks: db.all('SELECT b.*,p.name pro FROM blocks b JOIN pros p ON p.id=b.pro_id WHERE day>=? ORDER BY day,start_min', today()) })],
     'GET /api/photo/:kind/:id': ['any', c => {
@@ -511,7 +551,23 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       db.run(`INSERT INTO shop(id,${k}) VALUES(1,${k.map(() => '?')}) ON CONFLICT(id) DO UPDATE SET ${k.map(x => `${x}=excluded.${x}`)}`, ...Object.values(v));
       return { ok: true };
     }],
-    'PUT /api/admin/pros/:id/hours': ['admin', c => {
+    // O dono cria ou troca o acesso de cada barbeiro.
+    'POST /api/admin/pros/:id/access': ['admin', async c => {
+      const p = db.get('SELECT id,name FROM pros WHERE id=? AND active=1', c.id); if (!p) throw new Fail(404, 'Profissional não encontrado.');
+      const email = isEmail(c.body.email), pass = await hashPassword(password(c.body.password));
+      return db.tx(() => {
+        if (db.get('SELECT 1 FROM users WHERE email=? AND pro_id<>?', email, p.id)) throw new Fail(409, 'Este e-mail já tem conta. Use outro.');
+        dropAccess(p.id); db.run("INSERT INTO users(name,phone,email,pass,role,pro_id,created) VALUES(?,'',?,?,'admin',?,?)", p.name, email, pass, p.id, now()); return { ok: true };
+      });
+    }],
+    'DELETE /api/admin/pros/:id/access': ['admin', c => { db.tx(() => dropAccess(c.id)); return { ok: true }; }],
+    'GET /api/admin/pros/:id/hours': ['staff', c => {
+      own(c, c.id); const p = prosWithPhoto().find(x => x.id === c.id); if (!p) throw new Fail(404, 'Profissional não encontrado.');
+      return { pro: p, today: today(), hours: db.all('SELECT * FROM hours WHERE pro_id=?', p.id).map(h => ({ ...h, times: h.times ? JSON.parse(h.times) : null })),
+        blocks: db.all('SELECT * FROM blocks WHERE pro_id=? AND day>=? ORDER BY day,start_min', p.id, today()) };
+    }],
+    'PUT /api/admin/pros/:id/hours': ['staff', c => {
+      own(c, c.id);
       if (!Array.isArray(c.body.hours) || c.body.hours.length > 7) bad('Confira os horários.');
       if (!db.get('SELECT 1 FROM pros WHERE id=?', c.id)) throw new Fail(404, 'Profissional não encontrado.');
       const rows = c.body.hours.map(h => {
@@ -519,16 +575,20 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         const has = h.breakStart != null || h.breakEnd != null;
         const bs = has ? int(h.breakStart, 'pausa', 0, 1439) : null, be = has ? int(h.breakEnd, 'pausa', 1, 1440) : null;
         if (s >= e || (has && (bs < s || be > e || bs >= be))) bad('A pausa precisa ficar dentro do expediente, e o fim depois do início.');
-        return [d, s, e, bs, be];
+        const step = h.step === undefined ? 15 : STEPS.includes(h.step) ? h.step : bad('Confira o intervalo.');
+        const times = h.times == null ? '' : Array.isArray(h.times) && h.times.length <= 300 ? JSON.stringify([...new Set(h.times.map(t => int(t, 'horário', s, e - 1)))].sort((x, y) => x - y)) : bad('Confira a lista de horários.');
+        return [d, s, e, bs, be, step, times];
       });
       if (new Set(rows.map(r => r[0])).size !== rows.length) bad('Há um dia repetido.');
-      db.tx(() => { db.run('DELETE FROM hours WHERE pro_id=?', c.id); for (const r of rows) db.run('INSERT INTO hours VALUES(?,?,?,?,?,?)', c.id, ...r); });
-      return { ok: true };
+      db.tx(() => { db.run('DELETE FROM hours WHERE pro_id=?', c.id); for (const r of rows) db.run('INSERT INTO hours(pro_id,weekday,start_min,end_min,break_start,break_end,step,times) VALUES(?,?,?,?,?,?,?,?)', c.id, ...r); });
+      // Quem já estava marcado continua marcado. O número avisa quem mexeu no expediente.
+      const outside = db.all("SELECT day,start_min s,end_min e FROM appointments WHERE pro_id=? AND status='booked' AND day>=?", c.id, today()).filter(a => { const r = rows.find(x => x[0] === weekday(a.day)); return !r || a.s < r[1] || a.e > r[2] || (r[3] !== null && a.s < r[4] && a.e > r[3]); }).length;
+      return { ok: true, outside };
     }],
-    'POST /api/admin/blocks': ['admin', c => {
+    'POST /api/admin/blocks': ['staff', c => {
       const b = c.body, pro = int(b.pro, 'profissional', 1, 1e9), s = int(b.start, 'início', 0, 1439), e = int(b.end, 'fim', 1, 1440);
       if (!validDay(b.day) || b.day < today()) bad('Escolha uma data de hoje em diante.'); if (s >= e) bad('O fim precisa ser depois do início.');
-      const reason = b.reason ? text(b.reason, 'motivo') : '';
+      own(c, pro); const reason = b.reason ? text(b.reason, 'motivo') : '';
       return db.tx(() => {
         if (!db.get('SELECT 1 FROM pros WHERE id=? AND active=1', pro)) bad('Escolha o profissional.');
         const n = db.get("SELECT COUNT(*) n FROM appointments WHERE pro_id=? AND day=? AND status='booked' AND start_min<? AND end_min>?", pro, b.day, e, s).n;
@@ -537,7 +597,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         return { ok: true };
       });
     }],
-    'DELETE /api/admin/blocks/:id': ['admin', c => { db.run('DELETE FROM blocks WHERE id=?', c.id); return { ok: true }; }],
+    'DELETE /api/admin/blocks/:id': ['staff', c => { own(c, db.get('SELECT pro_id p FROM blocks WHERE id=?', c.id)?.p); db.run('DELETE FROM blocks WHERE id=?', c.id); return { ok: true }; }],
     'POST /api/admin/:kind': ['admin', c => {
       const make = Object.hasOwn(catalog, c.kind) && catalog[c.kind]; if (!make) throw new Fail(404, 'Página não encontrada.');
       const v = make(c.body), k = Object.keys(v);
@@ -559,11 +619,19 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     'DELETE /api/admin/:kind/:id': ['admin', c => {
       if (!Object.hasOwn(catalog, c.kind)) throw new Fail(404, 'Página não encontrada.');
       if (c.kind === 'pros' && db.get("SELECT 1 FROM appointments WHERE pro_id=? AND status='booked' AND day>=?", c.id, today())) throw new Fail(409, 'Este profissional ainda tem clientes marcados.');
+      if (c.kind === 'pros') db.tx(() => dropAccess(c.id));
       return changed(db.run(`UPDATE ${c.kind} SET active=0 WHERE id=?`, c.id), 'Item não encontrado.');
     }],
   };
   // Atalho de entrada só no modo demonstração, que atende apenas este computador.
-  if (demo) R['POST /api/demo-login'] = [null, c => login(c, db.get('SELECT * FROM users WHERE role=? ORDER BY id LIMIT 1', c.body.role === 'admin' ? 'admin' : 'client'))];
+  if (demo) R['POST /api/demo-login'] = [null, async c => {
+    if (c.body.role === 'barber') {
+      const find = () => db.get('SELECT * FROM users WHERE pro_id>0 ORDER BY id LIMIT 1'), p = !find() && db.get("SELECT id,name FROM pros WHERE active=1 ORDER BY name<>'Marlon',id LIMIT 1");
+      if (p) { const pass = await hashPassword(newToken()); if (!find()) db.run("INSERT INTO users(name,phone,email,pass,role,pro_id,created) VALUES(?,'',?,?,'admin',?,?)", p.name, `barbeiro-${p.id}@exemplo.test`, pass, p.id, now()); }
+      return login(c, find() || bad('Cadastre um profissional antes.'));
+    }
+    return login(c, db.get('SELECT * FROM users WHERE role=? AND pro_id=0 ORDER BY id LIMIT 1', c.body.role === 'admin' ? 'admin' : 'client'));
+  }];
 
   const routes = Object.entries(R).map(([k, [role, fn, max = 65536]]) => {
     const [method, path] = k.split(' ');
@@ -599,7 +667,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       const token = /(?:^|;\s*)sid=([\w-]+)/.exec(req.headers.cookie || '')?.[1];
       const user = token ? db.get('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?', sha(token), now()) : null;
       if (route.role && !user) throw new Fail(401, 'Entre na sua conta para continuar.');
-      if (route.role && route.role !== 'any' && user.role !== route.role) throw new Fail(403, 'Sua conta não tem acesso a esta área.');
+      if (route.role && route.role !== 'any' && (user.role !== (route.role === 'staff' ? 'admin' : route.role) || (route.role === 'admin' && user.pro_id))) throw new Fail(403, 'Sua conta não tem acesso a esta área.');
       const g = m.groups || {};
       const c = { res, user, token, q: url.searchParams, ip: (process.env.PROXY === '1' && req.headers['x-forwarded-for']?.split(',').pop().trim()) || req.socket.remoteAddress, id: Number(g.id), action: g.action, kind: g.kind, body: req.method === 'GET' ? {} : await readBody(req, route.max) };
       const out = await route.fn(c);
@@ -623,7 +691,7 @@ function seedCatalog(db) {
   const corte = s('Corte', 40, 5000, 50), barba = s('Barba', 30, 3500, 35);
   s('Sobrancelha', 15, 1500, 15); s('Pezinho', 15, 2000, 20);
   const pros = ['Davi', 'Marlon', 'Otávio'].map(n => Number(db.run('INSERT INTO pros(name) VALUES(?)', n).lastInsertRowid));
-  for (const p of pros) for (let d = 1; d <= 6; d++) db.run('INSERT INTO hours VALUES(?,?,?,?,?,?)', p, d, 540, d === 6 ? 1020 : 1200, 720, 780);
+  for (const p of pros) for (let d = 1; d <= 6; d++) db.run('INSERT INTO hours(pro_id,weekday,start_min,end_min,break_start,break_end) VALUES(?,?,?,?,?,?)', p, d, 540, d === 6 ? 1020 : 1200, 720, 780);
   const plan = (...v) => db.run('INSERT INTO plans(name,kind,service_id,credits,price_cents,days) VALUES(?,?,?,?,?,?)', ...v);
   plan('Corte da semana', 'subscription', corte, 4, 16000, 30); plan('Cinco barbas', 'package', barba, 5, 15000, 120);
   for (const r of [['Café e água por conta da casa', 60], ['Sobrancelha grátis', 180], ['Corte grátis', 500]]) db.run('INSERT INTO rewards(name,cost) VALUES(?,?)', ...r);
