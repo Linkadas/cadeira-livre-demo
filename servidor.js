@@ -413,7 +413,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
 
     'GET /api/admin/day': ['admin', c => {
       const day = c.q.get('day') || today(); if (!validDay(day)) bad('Data inválida.');
-      return { day, today: today(), pros: db.all('SELECT id,name FROM pros WHERE active=1 ORDER BY name'),
+      return { day, today: today(), pros: prosWithPhoto(),
         appointments: withItems(db.all("SELECT a.*,p.name pro,u.name client,u.phone,u.note,u.birthday,(SELECT v FROM user_photos f WHERE f.user_id=u.id) photo FROM appointments a JOIN pros p ON p.id=a.pro_id JOIN users u ON u.id=a.user_id WHERE day=? AND status<>'cancelled' ORDER BY start_min,p.name", day)),
         blocks: db.all('SELECT b.*,p.name pro FROM blocks b JOIN pros p ON p.id=b.pro_id WHERE day=? ORDER BY start_min', day) };
     }],
@@ -657,17 +657,21 @@ async function open() {
   handler = createApp({ db, demo: true });
 }
 // Fotos publicadas dos barbeiros. Cada uma é aplicada uma vez, para não desfazer o que a pessoa mudar no aparelho dela.
+// A marca de "já aplicada" fica no mesmo banco da foto: se uma se perder, a outra se perde junto e a foto volta.
 async function photos(db) {
   const r = await fetch('./fotos.json'); if (!r.ok) return;
-  const list = await r.json(), had = JSON.parse(localStorage.getItem('fotos') || '{}'), next = {}; let changed = false;
+  const list = await r.json(), before = JSON.parse(localStorage.getItem('fotos') || '{}'); let changed = false;
+  db.run('CREATE TABLE IF NOT EXISTS published_photos(name TEXT PRIMARY KEY, v INTEGER NOT NULL) STRICT');
+  const mark = p => { db.run('INSERT INTO published_photos VALUES(?,?) ON CONFLICT(name) DO UPDATE SET v=excluded.v', p.name, p.v); changed = true; };
   for (const p of list) {
-    next[p.name] = p.v; if (had[p.name] === p.v) continue;
-    const pro = db.get('SELECT id FROM pros WHERE name=?', p.name), img = pro && await fetch('./' + p.file);
-    if (!img?.ok) { delete next[p.name]; continue; }
-    db.run("INSERT INTO photos VALUES('pro',?,?,?) ON CONFLICT(kind,ref) DO UPDATE SET bytes=excluded.bytes,v=excluded.v", pro.id, new Uint8Array(await img.arrayBuffer()), p.v); changed = true;
+    if (db.get('SELECT v FROM published_photos WHERE name=?', p.name)?.v === p.v) continue;
+    const pro = db.get('SELECT id FROM pros WHERE name=?', p.name); if (!pro) continue;
+    if (before[p.name] === p.v && db.get("SELECT 1 FROM photos WHERE kind='pro' AND ref=?", pro.id)) { mark(p); continue; }
+    const img = await fetch('./' + p.file); if (!img.ok) continue;
+    db.run("INSERT INTO photos VALUES('pro',?,?,?) ON CONFLICT(kind,ref) DO UPDATE SET bytes=excluded.bytes,v=excluded.v", pro.id, new Uint8Array(await img.arrayBuffer()), p.v); mark(p);
   }
-  for (const n in had) if (!list.some(p => p.name === n)) { db.run("DELETE FROM photos WHERE kind='pro' AND v=? AND ref IN(SELECT id FROM pros WHERE name=?)", had[n], n); changed = true; }
-  if (changed) await save(); localStorage.setItem('fotos', JSON.stringify(next));
+  for (const m of db.all('SELECT name,v FROM published_photos')) if (!list.some(p => p.name === m.name)) { db.run("DELETE FROM photos WHERE kind='pro' AND v=? AND ref IN(SELECT id FROM pros WHERE name=?)", m.v, m.name); db.run('DELETE FROM published_photos WHERE name=?', m.name); changed = true; }
+  if (changed) await save(); localStorage.removeItem('fotos');
 }
 async function call(path, { method = 'GET', headers = {}, body } = {}) {
   if (!handler) await open();
