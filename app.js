@@ -36,7 +36,7 @@ const icon = { horarios: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2', inicio: 
   agenda: 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5', balcao: 'M3 10h18v10H3zM6 10V5h12v5M8 15h8', ajustes: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6' };
 const TABS = { client: [['inicio', 'Início'], ['agendar', 'Agendar'], ['horarios', 'Horários'], ['clube', 'Clube'], ['conta', 'Perfil']], admin: [['agenda', 'Agenda'], ['balcao', 'Balcão'], ['ajustes', 'Ajustes'], ['conta', 'Perfil']] };
 const shell = (tab, body, view = tab) => h`<div class="shell v-${view} ${user.role === 'admin' ? 'owner' : ''}"><div class="floor"></div><main>${body}</main></div>
-<nav aria-label="Principal"><p class="brand">Cadeira Livre</p><div>${TABS[user.role].map(([k, n]) => h`<a href="#${k}" ${new Raw(k === tab ? 'aria-current="page"' : '')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon[k]}"/></svg>${n}${k === 'horarios' && upcoming > 0 && h`<span class="badge" aria-label="${plural(upcoming, 'marcado', 'marcados')}">${upcoming}</span>`}</a>`)}</div></nav>`;
+<nav aria-label="Principal"><p class="brand">Cadeira Livre</p><div><i class="glide" aria-hidden="true"></i>${TABS[user.role].map(([k, n]) => h`<a href="#${k}" ${new Raw(k === tab ? 'aria-current="page"' : '')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon[k]}"/></svg>${n}${k === 'horarios' && upcoming > 0 && h`<span class="badge" aria-label="${plural(upcoming, 'marcado', 'marcados')}">${upcoming}</span>`}</a>`)}</div></nav>`;
 const btn = (act, label, cls = '', data = {}) => h`<button type="button" class="btn ${cls}" data-act="${act}" ${Object.entries(data).map(([k, v]) => h`data-${k}="${v}" `)}>${label}</button>`;
 const AMEN = { wifi: 'Wi-Fi', ar: 'Ar-condicionado', cafe: 'Café', estacionamento: 'Estacionamento', acessivel: 'Acesso para cadeira de rodas', criancas: 'Espaço para crianças' };
 const glyph = n => { const t = fold(n);
@@ -180,7 +180,7 @@ const views = {
     const st = { done: 'Atendido', noshow: 'Não compareceu' }, open = d.appointments.filter(a => a.status === 'booked'), total = d.appointments.filter(a => a.status !== 'noshow').reduce((n, a) => n + (a.status === 'done' ? a.paid_cents : a.items.reduce((m, i) => m + i.price_cents, 0)), 0);
     const first = plus(d.day, -((new Date(d.day + 'T12:00').getDay() + 6) % 7)), week = [0, 1, 2, 3, 4, 5, 6].map(n => plus(first, n));
     return shell('agenda', h`<div class="day-head"><div class="grow"><h1>${longDay(d.day)}</h1><p class="muted">${cap(date(d.day, { day: 'numeric', month: 'long' }))}</p></div>${d.day !== d.today && btn('today', 'Hoje', 'line mini')}${[[-7, 'Semana anterior', 'M15 5l-7 7 7 7'], [7, 'Próxima semana', 'M9 5l7 7-7 7']].map(([v, l, p]) => h`<button type="button" class="round" data-act="shift" data-v="${v}" aria-label="${l}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${p}"/></svg></button>`)}</div>
-      <div class="week" role="group" aria-label="Dia da agenda">${week.map(x => h`<button type="button" data-act="toDay" data-v="${x}" aria-pressed="${String(x === d.day)}" class="${x === d.today ? 'now' : ''}" aria-label="${longDay(x)}"><span>${date(x, { weekday: 'short' }).slice(0, 3)}</span><strong class="num">${+x.slice(8)}</strong></button>`)}</div>
+      <div class="week-pick" role="group" aria-label="Dia da agenda">${week.map(x => h`<button type="button" data-act="toDay" data-v="${x}" aria-pressed="${String(x === d.day)}" class="${x === d.today ? 'now' : ''}" aria-label="${longDay(x)}"><span>${date(x, { weekday: 'short' }).slice(0, 3)}</span><strong class="num">${+x.slice(8)}</strong></button>`)}</div>
       <div class="nums day-nums"><div><strong class="num">${d.appointments.length}</strong><span class="small muted">${d.appointments.length === 1 ? 'atendimento' : 'atendimentos'}</span></div><div><strong class="num">${open.filter(a => a.confirmed).length}<small> de ${open.length}</small></strong><span class="small muted">confirmados</span></div><div><strong class="num">${money(total).replace(',00', '')}</strong><span class="small muted">em serviços</span></div></div>
       <section class="agenda">${d.pros.map(p => { const list = [...d.appointments.filter(a => a.pro_id === p.id), ...d.blocks.filter(b => b.pro_id === p.id).map(b => ({ ...b, block: true }))].sort((a, b) => a.start_min - b.start_min);
         return h`<div><div class="pro-head">${ava(p)}<h2>${p.name}</h2>${!list.length && h`<span class="muted small">Agenda livre</span>`}</div>${list.length ? list.map(a => a.block ? h`<div class="appt block"><h3 class="num">${hm(a.start_min)} a ${hm(a.end_min)}</h3><p>${a.reason || 'Bloqueado'}</p></div>` : h`<div class="appt ${a.status}"><div class="at"><strong class="num">${hm(a.start_min)}</strong><span class="small muted num">até ${hm(a.end_min)}</span></div><div class="guest">${a.photo && h`<img class="ava" alt="" data-api="/api/admin/client-photo/${a.user_id}?v=${a.photo}">`}<strong class="grow">${a.client}</strong><a class="btn line mini" href="tel:${a.phone}" aria-label="Ligar para ${a.client}">Ligar</a></div>${a.birthday && a.birthday.slice(5) === a.day.slice(5) && h`<p class="seal yes">Faz aniversário neste dia</p>`}${a.note && h`<p class="note-box">${a.note}</p>`}<p class="muted">${names(a)}, ${money(a.items.reduce((n, i) => n + i.price_cents, 0))}</p>
@@ -210,7 +210,7 @@ const views = {
 let setup;
 const proSub = p => { const n = setup.hours.filter(x => x.pro_id === p.id).length; return n ? `Atende ${plural(n, 'dia', 'dias')} por semana` : 'Sem expediente: não aparece com horários'; };
 
-function modal(content) { const d = $('#dlg'); d.innerHTML = content; if (!d.open) d.showModal(); return d; }
+function modal(content) { const d = $('#dlg'), was = d.open; d.innerHTML = content; if (!was) d.showModal(); else if (!calm.matches) d.animate([{ opacity: .3, transform: 'scale(.97)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'ease-out' }); return d; }
 function ask(title, text, yes, danger) {
   return new Promise(res => { const d = modal(h`<h2>${title}</h2><p>${text}</p><div class="row actions"><button class="btn ${danger ? 'line danger' : 'main'}" data-yes>${yes}</button><button class="btn plain" data-close>Voltar</button></div>`);
     let ok = false; $('[data-yes]', d).onclick = () => { ok = true; d.close(); }; d.onclose = () => { d.onclose = null; res(ok); }; });
@@ -317,6 +317,22 @@ const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase
 function filter() { const q = fold(search.trim()), rows = [...document.querySelectorAll('[data-nome]')]; for (const r of rows) r.hidden = !r.dataset.nome.includes(q); const n = $('#nada'); if (n) n.hidden = rows.some(r => !r.hidden); }
 document.addEventListener('input', e => { if (e.target.id === 'busca') { search = e.target.value; filter(); } if (e.target.id === 'tema') { localStorage.setItem('tema', e.target.value); applyTheme(); } if (e.target.id === 'letra') { localStorage.setItem('letra', e.target.value); applySize(); } });
 const applySize = () => { document.documentElement.dataset.letra = localStorage.getItem('letra') || 'normal'; }; applySize();
+// Movimento: o destaque do menu desliza até a aba tocada e o item escolhido dá um leve salto.
+const calm = matchMedia('(prefers-reduced-motion:reduce)'), SPRING = 'cubic-bezier(.3,1.45,.5,1)';
+let spot, slide;
+function glide(a = $('nav a[aria-current]')) {
+  const i = $('nav .glide'); if (!i || !a) { spot = slide = null; return; }
+  const to = { transform: `translate(${a.offsetLeft}px,${a.offsetTop}px)`, width: a.offsetWidth + 'px', height: a.offsetHeight + 'px' }, key = JSON.stringify(to);
+  Object.assign(i.style, to, { opacity: 1 });
+  if (spot && spot.key !== key && !calm.matches) slide = { from: spot.to, key, t: performance.now() };
+  // A tela é redesenhada no meio do caminho: o movimento continua de onde estava.
+  if (slide?.key === key && performance.now() - slide.t < 420) { i.animate([slide.from, to], { duration: 420, easing: SPRING }).currentTime = performance.now() - slide.t; }
+  spot = { to, key };
+}
+const pop = el => { if (el && !calm.matches) el.animate([{ transform: 'scale(.9)' }, { transform: 'scale(1)' }], { duration: 320, easing: SPRING }); };
+document.addEventListener('click', e => { const a = e.target.closest('nav a'); if (!a) return; for (const x of document.querySelectorAll('nav a')) x === a ? x.setAttribute('aria-current', 'page') : x.removeAttribute('aria-current'); glide(a); pop($('svg', a)); });
+document.addEventListener('touchstart', () => {}, { passive: true }); // o Safari só mostra o toque com isto
+addEventListener('resize', () => { spot = null; glide(); });
 let seq = 0, shown;
 async function render() {
   const n = ++seq, want = location.hash.slice(1), tabs = user ? [...TABS[user.role].map(t => t[0]), ...(user.role === 'client' ? ['casa'] : [])] : ['entrar', 'cadastro'], tab = tabs.includes(want) ? want : tabs[0];
@@ -324,14 +340,16 @@ async function render() {
   if (n !== seq) return;
   const scroll = $('#days')?.scrollLeft, ae = document.activeElement?.dataset, same = shown === tab;
   $('#app').innerHTML = out; filter();
-  if (same) { if (scroll && $('#days')) $('#days').scrollLeft = scroll; if (ae?.act) [...document.querySelectorAll(`[data-act="${ae.act}"]`)].find(b => b.dataset.v === ae.v && b.dataset.id === ae.id)?.focus({ preventScroll: true }); }
+  if (same) { if (scroll && $('#days')) $('#days').scrollLeft = scroll; if (ae?.act) [...document.querySelectorAll(`[data-act="${ae.act}"]`)].find(b => b.dataset.v === ae.v && b.dataset.id === ae.id)?.focus({ preventScroll: true }); if (tapped && Date.now() - tapped.t < 1500) { const { act, v, id } = tapped; tapped = null; pop([...document.querySelectorAll(`#app [data-act="${act}"]`)].find(b => b.dataset.v === v && b.dataset.id === id)); } }
   else { scrollTo(0, 0); $('main')?.classList.add('enter'); }
-  shown = tab;
+  shown = tab; glide();
 }
+let tapped;
 acts.retry = () => render();
 document.addEventListener('click', async ev => {
   if (ev.target.closest('[data-close]')) return $('#dlg').close();
   const b = ev.target.closest('[data-act]'); if (!b || b.disabled) return;
+  tapped = { act: b.dataset.act, v: b.dataset.v, id: b.dataset.id, t: Date.now() };
   try { await acts[b.dataset.act](b.dataset); } catch (e) { toast(e.message); }
 });
 document.addEventListener('submit', async ev => {

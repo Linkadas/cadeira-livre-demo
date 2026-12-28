@@ -370,17 +370,64 @@ input[type=checkbox]{accent-color:var(--azulejo)}
 .menu>.line-item+.line-item{border-top:1px solid var(--linha)}
 .line-item .ava,.sheet-top .ava,.pro-head .ava,.desk .ava{border:1px solid var(--linha)}span.ava{background:color-mix(in srgb,var(--tinta) 6%,var(--louca))}
 .opts .btn{align-items:center;line-height:1.3}
-.week{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:20px}
-.week button{display:grid;justify-items:center;gap:5px;padding:10px 0 9px;border:1px solid transparent;border-radius:14px;background:none;color:var(--suave);font:inherit;font-size:.78rem;cursor:pointer}
-.week strong{font:500 1.2rem/1 ui-serif,"New York",Georgia,serif;font-variant-numeric:lining-nums;color:var(--tinta)}
-.week .now{border-color:var(--linha)}.week [aria-pressed=true]{background:var(--azulejo);border-color:var(--azulejo);color:var(--sobre)}.week [aria-pressed=true] strong{color:inherit}
+.week-pick{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:20px}
+.week-pick button{display:grid;justify-items:center;gap:5px;padding:10px 0 9px;border:1px solid transparent;border-radius:14px;background:none;color:var(--suave);font:inherit;font-size:.78rem;cursor:pointer}
+.week-pick strong{font:500 1.2rem/1 ui-serif,"New York",Georgia,serif;font-variant-numeric:lining-nums;color:var(--tinta)}
+.week-pick .now{border-color:var(--linha)}.week-pick [aria-pressed=true]{background:var(--azulejo);border-color:var(--azulejo);color:var(--sobre)}.week-pick [aria-pressed=true] strong{color:inherit}
 .day-nums{margin-top:18px}.day-nums small{font-size:.9rem;color:var(--suave)}
 .agenda{gap:22px}.appt .at .small{font-family:inherit}.appt .at strong,.price{font-variant-numeric:lining-nums}
 .desk{background:var(--louca);border:1px solid var(--borda);border-radius:16px;padding:18px;margin-top:10px}.desk .actions{margin-top:16px}.desk .actions .btn{flex:1;margin:0}
 .desk .price{font:500 1.25rem/1 ui-serif,"New York",Georgia,serif;white-space:nowrap}
 .desk.calm{display:flex;align-items:center;gap:14px}.calm svg{width:22px;height:22px;flex:none;fill:none;stroke:var(--ok);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .count{min-width:28px;height:28px;padding:0 8px;display:grid;place-items:center;border-radius:14px;background:var(--azulejo);color:var(--sobre);font-size:.85rem;font-weight:600}
-@media (max-width:699px){dialog:has(.sheet){margin:auto auto 0;width:100%;max-width:100%;border-radius:24px 24px 0 0;padding-bottom:calc(24px + env(safe-area-inset-bottom));animation:sobe .24s ease-out}@keyframes sobe{from{transform:translateY(40%);opacity:0}}}
-@media (prefers-reduced-motion:reduce){dialog:has(.sheet){animation:none}}
+@media (max-width:699px){dialog:has(.sheet){margin:auto auto 0;width:100%;max-width:100%;border-radius:24px 24px 0 0;padding-bottom:calc(24px + env(safe-area-inset-bottom))}}
 .desk strong.price,.appt .at strong.num{font-variant-numeric:lining-nums}
 .appt .at span.num{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-variant-numeric:lining-nums}
+
+/* ---- Cantos arredondados em tudo que se toca ---- */
+button,a,summary{-webkit-tap-highlight-color:transparent}
+#app .btn,dialog .btn,#aviso .btn{border-radius:999px}
+#app .btn.plain,dialog .btn.plain,#aviso .btn.plain{padding:0 16px;margin:0;min-height:44px;background:color-mix(in srgb,var(--tinta) 6%,transparent);text-decoration:none;font-size:.9rem}
+#app .btn.plain.danger,dialog .btn.plain.danger{background:color-mix(in srgb,var(--erro) 10%,transparent)}
+.me .row{gap:8px;margin-top:8px}
+input,select,textarea,[data-tema=dark] input,[data-tema=dark] select{border-radius:18px}input,select{padding-inline:16px}textarea{padding:14px 16px}
+input[type=checkbox],[data-tema=dark] input[type=checkbox]{border-radius:8px;padding:0}
+.panel,.menu,.appt,.duo>*,.place,.team>div,.ticket,.card,.service,.desk,.slots,.cover{border-radius:26px}
+.glyph{border-radius:50%}.thumb{border-radius:20px}.chip,.chip.day,.chips button,.parts,.parts button,.slot,.slot:hover{border-radius:999px}
+.week-pick button{border-radius:22px}.steps li{border-top-width:3px;border-radius:3px}
+.opts{display:grid;gap:8px}.opts .btn,.opts .btn:last-child{border:0;padding:0 20px;background:color-mix(in srgb,var(--tinta) 6%,transparent)}.opts .btn.danger{background:color-mix(in srgb,var(--erro) 10%,transparent)}
+dialog{border-radius:32px}#toast{border-radius:26px}#aviso{border-radius:28px}.bar,#app .bar{border-radius:32px}.note-box{border-left:0;border-radius:16px}
+/* Menu de baixo: cápsula solta, com o destaque que desliza */
+nav>div{position:relative}nav a{position:relative;z-index:1}
+.glide{position:absolute;left:0;top:0;opacity:0;border-radius:999px;background:var(--azulejo);pointer-events:none}
+nav a,nav a[aria-current]{background:none;transition:color .2s}nav a[aria-current]{color:var(--sobre)}nav a[aria-current]:hover{color:var(--sobre)}nav a[aria-current] .badge{background:var(--sobre);color:var(--azulejo)}
+@media (max-width:699px){
+  nav{inset:auto 14px calc(10px + env(safe-area-inset-bottom));max-width:440px;margin-inline:auto;padding:5px;border:1px solid var(--linha);border-radius:999px;background:color-mix(in srgb,var(--louca) 88%,transparent);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);box-shadow:0 12px 34px #0003}
+  nav::after{display:none}nav a{min-height:54px;border-radius:999px}nav .badge{top:4px}
+  .shell:not(.bare)::after{display:block;inset:auto 0 -240px;height:calc(332px + env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--fundo) 62px)}
+  .shell{padding-bottom:calc(112px + env(safe-area-inset-bottom))}.shell:has(.bar){padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+  .shell:has(.bar) main{min-height:calc(100dvh - 84px - env(safe-area-inset-bottom))}
+  .bar,#app .bar{bottom:calc(86px + env(safe-area-inset-bottom))}
+  dialog:has(.sheet){width:calc(100% - 20px);max-width:460px;margin:auto auto calc(10px + env(safe-area-inset-bottom));border-radius:32px;padding-bottom:20px}
+}
+@media (min-width:700px) and (max-width:999px){nav>div{padding-inline:8px}nav a{border-radius:24px;min-height:66px}.glide{border-radius:24px}}
+@media (min-width:1000px){nav a,nav a[aria-current]{border-radius:999px;padding-inline:18px;background:none}}
+/* Movimento */
+@media (prefers-reduced-motion:no-preference){
+  .btn,.round,.line-item,.tap,.chips button,.chip,.slot,.week-pick button,.strip button,.face,.parts button,.qty button,.place,.duo>a,summary,nav a svg{transition:transform .32s cubic-bezier(.3,1.6,.5,1),background-color .2s,border-color .2s,color .2s}
+  :is(.btn,.round,.chips button,.chip,.slot,.week-pick button,.strip button,.face,.parts button,.qty button):active:not(:disabled){transform:scale(.93);transition-duration:.09s}
+  :is(.line-item,.tap,.place,.duo>a,summary):active{transform:scale(.975);transition-duration:.09s}
+  nav a:active svg{transform:scale(.8);transition-duration:.09s}
+  details[open]>.in{animation:abre .28s ease-out}@keyframes abre{from{opacity:0;transform:translateY(-8px)}}
+  #aviso{animation:cai .45s cubic-bezier(.3,1.4,.5,1)}@keyframes cai{from{opacity:0;transform:translateY(-30px) scale(.96)}}
+  .badge{animation:surge .4s cubic-bezier(.3,1.6,.5,1)}@keyframes surge{from{transform:scale(0)}}
+  dialog{opacity:0;transform:scale(.9);transition:opacity .2s,transform .2s ease-in,display .2s allow-discrete,overlay .2s allow-discrete}
+  dialog[open]{opacity:1;transform:none;transition:opacity .2s,transform .4s cubic-bezier(.3,1.35,.5,1),display .4s allow-discrete,overlay .4s allow-discrete}
+  dialog:has(.sheet){transform:translateY(60%)}dialog[open]:has(.sheet){transform:none}
+  dialog::backdrop{opacity:0;transition:opacity .25s,display .25s allow-discrete,overlay .25s allow-discrete}dialog[open]::backdrop{opacity:1}
+  @starting-style{dialog[open]{opacity:0;transform:scale(.9)}dialog[open]:has(.sheet){transform:translateY(60%)}dialog[open]::backdrop{opacity:0}}
+}
+/* Enquanto a janela sai, ela não segura toques nem muda de lugar */
+dialog{position:fixed;inset:0;margin:auto;height:fit-content;z-index:50}dialog:not([open]){pointer-events:none}
+@media (max-width:699px){dialog:has(.sheet){margin:auto auto calc(10px + env(safe-area-inset-bottom))}}
+dialog .opts .btn,dialog .opts .btn:last-child{border-radius:999px}
