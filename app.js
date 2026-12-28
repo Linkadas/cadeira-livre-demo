@@ -65,8 +65,8 @@ let soon = [];
 const THEMES = [['auto', 'Igual ao aparelho'], ['light', 'Claro'], ['dark', 'Escuro']], LETTERS = [['normal', 'Normal'], ['grande', 'Grande'], ['maior', 'Muito grande']], letterPref = () => localStorage.getItem('letra') || 'normal';
 const sub = () => location.hash.split('/')[1] || '';
 // Volta para a lista do Perfil sem empilhar telas no histórico.
-let fromList = false, listY = 0;
-const back = () => fromList ? history.back() : location.replace('#conta');
+let fromList = false, listY = 0, origin = '';
+const back = () => fromList ? history.back() : location.replace(location.hash.startsWith('#horario/') ? '#horarios' : '#conta');
 const views = {
   entrar: () => h`<div class="shell bare welcome"><div class="floor"></div><main><h1>Sua cadeira está esperando.</h1><p class="lead">Escolha o serviço, o profissional e o horário.</p>
     <section><form data-form="login">${field('email', 'E-mail', { type: 'email', autocomplete: 'email' })}${field('password', 'Senha', { type: 'password', autocomplete: 'current-password' })}
@@ -77,12 +77,12 @@ const views = {
 
   async inicio() {
     const [o, c] = await Promise.all([api('GET', '/overview'), api('GET', '/catalog')]), shop = c.shop, up = o.appointments.filter(a => a.upcoming).reverse(), [next, ...rest] = up, last = o.appointments.find(a => a.status === 'done'); upcoming = up.length;
-    return shell('inicio', h`<div class="hello"><p class="muted">${cap(date(cfg.today, { weekday: 'long', day: 'numeric', month: 'long' }))}</p><h1>Oi, ${user.name.split(' ')[0]}</h1></div><div class="ticket">${next ? h`<p class="when">${longDay(next.day)}</p><p class="time num">${hm(next.start_min)}</p><p>${names(next)} com ${next.pro}</p>
+    return shell('inicio', h`<div class="hello"><p class="muted">${cap(date(cfg.today, { weekday: 'long', day: 'numeric', month: 'long' }))}</p><h1>Oi, ${user.name.split(' ')[0]}</h1></div><div class="ticket">${next ? h`<a class="open" href="#horario/${next.id}"><p class="when">${longDay(next.day)}</p><p class="time num">${hm(next.start_min)}</p><p>${names(next)} com ${next.pro}</p><span class="see">Ver detalhes</span></a>
       <div class="facts">${presence(next)}${until(next)}</div>${!next.confirmed && h`<div class="actions">${btn('confirm', 'Confirmar presença', 'main wide', { id: next.id })}</div>`}
       <div class="row actions"><a class="btn line" href="/api/appointments/${next.id}/ics" download>Pôr na agenda</a>${btn('cancel', 'Cancelar', 'soft danger', { id: next.id })}</div>`
       : h`<h2>Vamos marcar?</h2><p class="muted">Você não tem horário marcado.</p>`}<div class="actions"><a class="btn ${next ? 'plain' : 'main wide'}" href="#agendar">${next ? 'Marcar outro horário' : 'Escolher horário'}</a></div></div>
       <div class="duo"><a href="#clube"><span class="muted small">Seus pontos</span><strong class="big num">${o.points}</strong><span class="go">Ver prêmios</span></a>${last && h`<button type="button" data-act="again" data-names="${last.items.map(i => i.name).join('|')}"><span class="muted small">Visita de ${date(last.day, { day: '2-digit', month: '2-digit' })}</span><strong>${names(last)}</strong><span class="go">Repetir</span></button>`}</div>
-      ${rest.length > 0 && h`<section><h2>Depois disso</h2><ul class="list">${rest.map(a => h`<li><div class="grow"><h3>${longDay(a.day)}, ${hm(a.start_min)}</h3><p class="muted">${names(a)} com ${a.pro}</p></div>${btn('cancel', 'Cancelar', 'plain danger', { id: a.id })}</li>`)}</ul></section>`}
+      ${rest.length > 0 && h`<section><h2>Depois disso</h2><ul class="list">${rest.map(a => h`<li><a class="open grow" href="#horario/${a.id}"><h3>${longDay(a.day)}, ${hm(a.start_min)}</h3><p class="muted">${names(a)} com ${a.pro}</p></a>${btn('cancel', 'Cancelar', 'plain danger', { id: a.id })}</li>`)}</ul></section>`}
       <a class="place" href="#casa"><span class="thumb">${shop.cover && h`<img alt="" data-api="/api/photo/cover/1?v=${shop.cover}">`}${!shop.cover && (shop.name || 'B')[0]}</span><span class="grow"><h3>${shop.name || 'A barbearia'}</h3><span class="small state ${openNow(c).on ? 'on' : ''}">${openNow(c).text}</span><span class="small muted">Equipe, horários e produtos</span></span></a>`);
   },
 
@@ -132,17 +132,35 @@ const views = {
       <p class="small muted note">Você paga na barbearia. Dá para cancelar pelo app até 2 horas antes.</p>${bar(money(total), dur + ' min', 'book', 'Confirmar', true, '')}`);
   },
 
+  async horario() {
+    const [o, c] = await Promise.all([api('GET', '/overview'), api('GET', '/catalog')]), a = o.appointments.find(x => x.id === +sub()), shop = c.shop; upcoming = o.appointments.filter(x => x.upcoming).length;
+    const top = (t, p, body) => shell('horarios', h`<div class="page plan"><button type="button" class="round" data-act="back" aria-label="Voltar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><h1>${t}</h1><p class="lead">${p}</p>${body}</div>`, 'horario');
+    if (!a) return top('Horário não encontrado', 'Ele pode ter sido marcado em outra conta.', h`<a class="btn main wide" href="#horarios">Ver seus horários</a>`);
+    const pro = c.pros.find(p => p.name === a.pro) || { name: a.pro }, table = a.items.reduce((n, i) => n + i.price_cents, 0), points = a.items.reduce((n, i) => n + i.points, 0), mins = a.end_min - a.start_min, done = a.status === 'done';
+    let at = a.start_min; const steps = a.items.map(i => { const x = { ...i, at }; at += i.minutes; return x; });
+    const cover = a.upcoming && o.purchases.find(p => p.status === 'active' && p.remaining > 0 && p.starts <= a.day && p.expires >= a.day && a.items.some(i => i.name === p.service));
+    const seal = { done: 'Atendido', cancelled: 'Cancelado', noshow: 'Não compareceu', booked: 'Aguardando baixa' }[a.status];
+    return top(cap(longDay(a.day)), `${cap(date(a.day, { day: 'numeric', month: 'long', year: 'numeric' }))}, das ${hm(a.start_min)} às ${hm(a.end_min)}`, h`<div class="facts">${a.upcoming ? [presence(a), until(a)] : h`<span class="seal ${done ? 'yes' : ''}">${seal}</span>`}</div>
+      ${a.upcoming && !a.confirmed && h`<div class="actions">${btn('confirm', 'Confirmar presença', 'main wide', { id: a.id })}</div>`}
+      <section><h2>${a.upcoming ? 'O que você vai fazer' : 'Serviços'}</h2><div class="card"><div class="with">${ava(pro)}<div class="grow"><span class="small muted">Profissional</span><h3>${a.pro}</h3></div><span class="small muted num">${mins} min</span></div>
+      <ol class="timeline">${steps.map(i => h`<li><span class="num">${hm(i.at)}</span><div class="grow"><h3>${i.name}</h3><p class="small muted">${i.minutes} min, até ${hm(i.at + i.minutes)}</p></div><span class="num">${i.covered_by ? 'Pelo plano' : money(i.price_cents)}</span></li>`)}</ol>
+      <div class="sum"><h3 class="grow">${done ? 'Você pagou' : 'Total'}</h3><strong class="num">${money(done ? a.paid_cents : table)}</strong></div></div>
+      ${a.upcoming && h`<p class="small muted">Você paga na barbearia${shop.payments.length ? ': ' + shop.payments.map(k => PAY[k].toLowerCase()).join(', ') : ''}.${cover ? ` Seu plano ${cover.name} pode cobrir parte deste valor.` : ''}${points ? ` Este atendimento vale ${plural(points, 'ponto', 'pontos')}.` : ''}</p>`}</section>
+      ${a.upcoming && h`<section><h2>Lembretes</h2><div class="card"><div class="facts alerts"><span>${a.reminders.length ? 'Avisar ' + whenList(a.reminders) : 'Sem avisos'}</span>${btn('remindEdit', 'Mudar', 'plain', { id: a.id })}</div><a class="btn line wide" href="/api/appointments/${a.id}/ics" download>Pôr na agenda do celular</a></div></section>`}
+      ${(shop.address || shop.phone) && h`<section><h2>Onde</h2><div class="card"><h3>${shop.name || 'A barbearia'}</h3>${shop.address && h`<p class="muted">${shop.address}</p>`}<div class="row actions">${shop.address && h`<a class="btn line" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(shop.address)}">Como chegar</a>`}${shop.phone && h`<a class="btn line" href="tel:${shop.phone.replace(/[^\d+]/g, '')}">Ligar</a>`}</div></div></section>`}
+      <div class="actions">${a.upcoming ? btn('cancel', 'Cancelar horário', 'soft danger wide', { id: a.id }) : h`<button type="button" class="btn main wide" data-act="again" data-names="${a.items.map(i => i.name).join('|')}">Marcar de novo</button>`}</div>`);
+  },
   async horarios() {
     const [o, c] = await Promise.all([api('GET', '/overview'), api('GET', '/catalog')]), up = o.appointments.filter(a => a.upcoming).reverse(), past = o.appointments.filter(a => !a.upcoming);
     const st = { done: 'Atendido', cancelled: 'Cancelado', noshow: 'Não compareceu', booked: 'Aguardando baixa' }; upcoming = up.length;
     const face = n => ava(c.pros.find(p => p.name === n) || { name: n }), leaf = d => h`<div class="leaf"><b class="num">${+d.slice(8)}</b><span>${date(d, { month: 'short' }).replace('.', '')}</span></div>`;
     const months = [...new Set(past.map(a => a.day.slice(0, 7)))];
-    return shell('horarios', h`<h1>Seus horários</h1><section><h2>Marcados</h2>${up.length ? up.map(a => h`<div class="appt visit"><div class="top">${leaf(a.day)}<div class="grow"><p class="small muted">${longDay(a.day)}</p><p class="at num">${hm(a.start_min)}</p><p class="small muted">Até ${hm(a.end_min)}</p></div></div>
-      <div class="who">${face(a.pro)}<div class="grow"><h3>${names(a)}</h3><p class="small muted">com ${a.pro}</p></div><strong class="num">${money(a.items.reduce((n, i) => n + i.price_cents, 0))}</strong></div>
+    return shell('horarios', h`<h1>Seus horários</h1><section><h2>Marcados</h2>${up.length ? up.map(a => h`<div class="appt visit"><a class="open" href="#horario/${a.id}"><div class="top">${leaf(a.day)}<div class="grow"><p class="small muted">${longDay(a.day)}</p><p class="at num">${hm(a.start_min)}</p><p class="small muted">Até ${hm(a.end_min)}</p></div></div>
+      <div class="who">${face(a.pro)}<div class="grow"><h3>${names(a)}</h3><p class="small muted">com ${a.pro}</p></div><strong class="num">${money(a.items.reduce((n, i) => n + i.price_cents, 0))}</strong></div><span class="see">Ver detalhes</span></a>
       <div class="facts">${presence(a)}${until(a)}</div>${!a.confirmed && h`<div class="actions">${btn('confirm', 'Confirmar presença', 'main wide', { id: a.id })}</div>`}
       <div class="facts alerts"><span class="muted">${a.reminders.length ? 'Avisar ' + whenList(a.reminders) : 'Sem avisos'}</span>${btn('remindEdit', 'Mudar', 'plain', { id: a.id })}</div>
       <div class="row actions"><a class="btn line" href="/api/appointments/${a.id}/ics" download>Pôr na agenda</a>${btn('cancel', 'Cancelar', 'soft danger', { id: a.id })}</div></div>`) : h`<div class="appt visit"><p class="muted">Nenhum horário marcado.</p><a class="btn main wide actions" href="#agendar">Escolher horário</a></div>`}</section>
-      <section><h2>Histórico</h2>${months.length ? months.map(m => h`<h3 class="month">${cap(date(m + '-01', { month: 'long', year: 'numeric' }))}</h3><ul class="list past">${past.filter(a => a.day.startsWith(m)).map(a => h`<li class="${a.status}">${leaf(a.day)}<div class="grow"><h3>${names(a)}</h3><p class="small muted">${hm(a.start_min)}, com ${a.pro}</p></div><div class="small status ${a.status}">${a.status === 'done' && h`<strong class="num">${a.paid_cents ? money(a.paid_cents) : 'Pelo plano'}</strong><br>`}${st[a.status]}</div></li>`)}</ul>`) : h`<p class="muted">Nenhum atendimento ainda.</p>`}</section>`);
+      <section><h2>Histórico</h2>${months.length ? months.map(m => h`<h3 class="month">${cap(date(m + '-01', { month: 'long', year: 'numeric' }))}</h3><ul class="list past">${past.filter(a => a.day.startsWith(m)).map(a => h`<li class="${a.status}"><a class="open past-row" href="#horario/${a.id}">${leaf(a.day)}<div class="grow"><h3>${names(a)}</h3><p class="small muted">${hm(a.start_min)}, com ${a.pro}</p></div><div class="small status ${a.status}">${a.status === 'done' && h`<strong class="num">${a.paid_cents ? money(a.paid_cents) : 'Pelo plano'}</strong><br>`}${st[a.status]}</div></a></li>`)}</ul>`) : h`<p class="muted">Nenhum atendimento ainda.</p>`}</section>`);
   },
 
   async clube() {
@@ -294,7 +312,7 @@ const acts = {
   pro: e => { draft.pro = +e.v; return render(); }, day: e => { draft.day = e.v; return render(); }, slot: e => { draft.start = +e.v; return render(); },
   async book() {
     let id; try { ({ id } = await api('POST', '/appointments', { services: draft.services, pro: draft.pro, day: draft.day, start: draft.start, reminders: draft.remind ?? user.reminders })); } catch (x) { toast(x.message); return render(); }
-    draft = blank(draft.pro); const moved = new Promise(r => addEventListener('hashchange', r, { once: true })); location.hash = 'inicio'; await moved;
+    draft = blank(draft.pro); const moved = new Promise(r => addEventListener('hashchange', r, { once: true })); location.hash = 'horario/' + id; await moved;
     const a = (await refreshSoon()).find(x => x.id === id); if (!a) return;
     markPast(a); // não avisa do que acabou de marcar
     modal(h`<div class="done"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="22"/><path d="M15 24.500l6.500 6.500L34 18"/></svg><h2>Agendamento realizado com sucesso</h2><p class="when">${longDay(a.day)}, às ${hm(a.start_min)}</p><p class="muted">${names(a)} com ${a.pro}</p>
@@ -374,14 +392,14 @@ document.addEventListener('touchstart', () => {}, { passive: true }); // o Safar
 addEventListener('resize', () => { spot = null; glide(); });
 let seq = 0, shown;
 async function render() {
-  const n = ++seq, want = location.hash.slice(1).split('/')[0], tabs = user ? [...TABS[user.role].map(t => t[0]), ...(user.role === 'client' ? ['casa'] : [])] : ['entrar', 'cadastro'], tab = tabs.includes(want) ? want : tabs[0], key = tab === 'conta' && sub() ? 'conta/' + sub() : tab;
+  const n = ++seq, want = location.hash.slice(1).split('/')[0], tabs = user ? [...TABS[user.role].map(t => t[0]), ...(user.role === 'client' ? ['casa', 'horario'] : [])] : ['entrar', 'cadastro'], tab = tabs.includes(want) ? want : tabs[0], key = ['conta', 'horario'].includes(tab) && sub() ? tab + '/' + sub() : tab;
   let out; try { out = await views[tab](); } catch (e) { if (!user && tab !== 'entrar') return; out = h`<div class="shell bare"><main><h1>Não foi possível abrir</h1><p class="lead">${e.message}</p><div class="actions">${btn('retry', 'Tentar de novo', 'main')}</div></main></div>`; }
   if (n !== seq) return;
-  const scroll = $('#days')?.scrollLeft, ae = document.activeElement?.dataset, same = shown === key, wasPage = shown?.startsWith('conta/'), page = key !== tab;
-  if (page && !same && !wasPage) { fromList = shown === 'conta'; listY = fromList ? scrollY : 0; }
+  const scroll = $('#days')?.scrollLeft, ae = document.activeElement?.dataset, same = shown === key, wasPage = !!shown?.includes('/'), page = key !== tab;
+  if (page && !same && !wasPage) { fromList = tab === 'conta' ? shown === 'conta' : ['inicio', 'horarios'].includes(shown); origin = fromList ? shown : tab === 'conta' ? 'conta' : 'horarios'; listY = fromList ? scrollY : 0; }
   $('#app').innerHTML = out; filter(); for (const i of document.querySelectorAll('[data-h]')) i.style.height = i.dataset.h + '%';
   if (same) { if (scroll && $('#days')) $('#days').scrollLeft = scroll; if (ae?.act) [...document.querySelectorAll(`[data-act="${ae.act}"]`)].find(b => b.dataset.v === ae.v && b.dataset.id === ae.id)?.focus({ preventScroll: true }); if (tapped && Date.now() - tapped.t < 1500) { const { act, v, id } = tapped; tapped = null; pop([...document.querySelectorAll(`#app [data-act="${act}"]`)].find(b => b.dataset.v === v && b.dataset.id === id)); } }
-  else { scrollTo(0, wasPage && key === 'conta' ? listY : 0); $('main')?.classList.add(page ? 'push' : wasPage && key === 'conta' ? 'pull' : 'enter'); }
+  else { scrollTo(0, wasPage && key === origin ? listY : 0); $('main')?.classList.add(page ? 'push' : wasPage && key === origin ? 'pull' : 'enter'); }
   shown = key; glide();
 }
 let tapped;
