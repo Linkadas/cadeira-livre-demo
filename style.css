@@ -466,3 +466,4 @@ a.open{display:block;color:inherit;text-decoration:none;border-radius:16px}a.ope
 .timeline .grow::before{content:"";position:absolute;left:-3px;top:8px;width:7px;height:7px;border-radius:50%;background:var(--azulejo)}.timeline li:not(:last-child) .grow::after{content:"";position:absolute;left:0;top:20px;bottom:-28px;width:1px;background:var(--linha)}
 .sum{padding-top:16px}.sum strong{font:500 1.6rem/1.1 ui-serif,"New York",Georgia,serif;font-variant-numeric:lining-nums}
 .plan .card+.small{margin-top:14px}
+.take{display:inline-flex;align-items:center;min-height:44px;padding:0;border:0;background:none;color:var(--erro);font:inherit;font-size:.88rem;font-weight:550;text-decoration:underline;text-underline-offset:4px;cursor:pointer}

@@ -174,7 +174,7 @@ function openDb(path) {
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
-const STEP = 15, HORIZON = 30, CANCEL_MIN = 120, MAX_OPEN = 5, SESSION_MS = 30 * 864e5;
+const STEP = 15, HORIZON = 30, MAX_OPEN = 5, SESSION_MS = 30 * 864e5;
 const REMIND = [10, 15, 30, 60, 120, 180, 1440, 2880]; // minutos antes do horário
 
 class Fail extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -247,11 +247,12 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       if ((day > n.day || s > n.min) && !busy.some(b => b.s < s + minutes && b.e > s)) out.push(s);
     return out;
   }
-  const withItems = rows => rows.map(a => ({ ...a, items: db.all('SELECT name,minutes,price_cents,points,covered_by FROM appointment_items WHERE appointment_id=? ORDER BY id', a.id) }));
+  const withItems = rows => rows.map(a => ({ ...a, items: db.all('SELECT id,name,minutes,price_cents,points,covered_by FROM appointment_items WHERE appointment_id=? ORDER BY id', a.id) }));
   const balance = uid => db.get('SELECT COALESCE(SUM(delta),0) n FROM points_ledger WHERE user_id=?', uid).n;
   const purchasesOf = uid => db.all(`SELECT p.*, s.name service, p.credits-(SELECT COUNT(*) FROM appointment_items i WHERE i.covered_by=p.id) remaining
     FROM purchases p JOIN services s ON s.id=p.service_id WHERE p.user_id=? AND p.status<>'cancelled' ORDER BY p.id DESC`, uid);
   const mine = c => db.get('SELECT * FROM appointments WHERE id=? AND user_id=?', c.id, c.user.id) || (() => { throw new Fail(404, 'Agendamento não encontrado.'); })();
+  const ahead = a => { if (toUtc(a.day, a.start_min) <= now()) throw new Fail(409, 'Este horário já começou. Fale com a barbearia.'); return a; };
   const changed = (r, msg) => { if (!r.changes) throw new Fail(409, msg); return { ok: true }; };
 
   const profile = b => ({ name: text(b.name, 'nome', 80, 2), phone: (() => {
@@ -270,7 +271,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
   };
 
   const R = {
-    'GET /api/config': [null, () => ({ demo, live: !!live, today: today(), horizon: HORIZON, cancelMinutes: CANCEL_MIN })],
+    'GET /api/config': [null, () => ({ demo, live: !!live, today: today(), horizon: HORIZON })],
     'GET /api/session': [null, c => ({ user: c.user ? publicUser(c.user) : null })],
     'POST /api/signup': [null, async c => {
       throttle('s' + c.ip);
@@ -375,10 +376,17 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     // O dono marca quando o cliente confirma por telefone.
     'POST /api/admin/confirm/:id': ['admin', c => changed(db.run("UPDATE appointments SET confirmed=1 WHERE id=? AND status='booked'", c.id), 'Este agendamento não está mais marcado.')],
     'POST /api/appointments/:id/cancel': ['client', c => {
-      const a = mine(c);
-      if (toUtc(a.day, a.start_min) - now() < CANCEL_MIN * 6e4) throw new Fail(409, 'Faltam menos de 2 horas. Ligue para a barbearia para cancelar.');
+      const a = ahead(mine(c));
       return changed(db.run("UPDATE appointments SET status='cancelled' WHERE id=? AND status='booked'", a.id), 'Este agendamento não pode mais ser cancelado.');
     }],
+    // Tira um serviço e mantém os outros no mesmo início. O tempo que sobra no fim volta a ficar livre.
+    'POST /api/appointments/:id/remove': ['client', c => db.tx(() => {
+      const a = ahead(mine(c)), item = int(c.body.item, 'serviço', 1, 1e9); if (a.status !== 'booked') throw new Fail(409, 'Este agendamento não está mais marcado.');
+      if (db.get('SELECT COUNT(*) n FROM appointment_items WHERE appointment_id=?', a.id).n < 2) throw new Fail(409, 'Este é o único serviço. Cancele o horário inteiro.');
+      changed(db.run('DELETE FROM appointment_items WHERE id=? AND appointment_id=?', item, a.id), 'Este serviço já foi retirado.');
+      db.run('UPDATE appointments SET end_min=start_min+(SELECT SUM(minutes) FROM appointment_items WHERE appointment_id=?) WHERE id=?', a.id, a.id);
+      return { ok: true };
+    })],
     'GET /api/appointments/:id/ics': ['client', c => {
       const a = withItems([mine(c)])[0];
       if (a.status !== 'booked') throw new Fail(409, 'Este agendamento não está mais ativo.');
