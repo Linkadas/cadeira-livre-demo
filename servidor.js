@@ -611,7 +611,21 @@ async function open() {
   SQL ??= await initSqlJs({ locateFile: f => './' + f });
   const old = await io('readonly', s => s.get('dados')), db = openDb(old);
   if (!db.get('SELECT 1 FROM users')) { await seedDemo(db); await save(); }
+  await photos(db).catch(e => console.warn('fotos', e));
   handler = createApp({ db, demo: true });
+}
+// Fotos publicadas dos barbeiros. Cada uma é aplicada uma vez, para não desfazer o que a pessoa mudar no aparelho dela.
+async function photos(db) {
+  const r = await fetch('./fotos.json'); if (!r.ok) return;
+  const list = await r.json(), had = JSON.parse(localStorage.getItem('fotos') || '{}'), next = {}; let changed = false;
+  for (const p of list) {
+    next[p.name] = p.v; if (had[p.name] === p.v) continue;
+    const pro = db.get('SELECT id FROM pros WHERE name=?', p.name), img = pro && await fetch('./' + p.file);
+    if (!img?.ok) { delete next[p.name]; continue; }
+    db.run("INSERT INTO photos VALUES('pro',?,?,?) ON CONFLICT(kind,ref) DO UPDATE SET bytes=excluded.bytes,v=excluded.v", pro.id, new Uint8Array(await img.arrayBuffer()), p.v); changed = true;
+  }
+  for (const n in had) if (!list.some(p => p.name === n)) { db.run("DELETE FROM photos WHERE kind='pro' AND v=? AND ref IN(SELECT id FROM pros WHERE name=?)", had[n], n); changed = true; }
+  if (changed) await save(); localStorage.setItem('fotos', JSON.stringify(next));
 }
 async function call(path, { method = 'GET', headers = {}, body } = {}) {
   if (!handler) await open();
