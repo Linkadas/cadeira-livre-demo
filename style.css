@@ -538,3 +538,6 @@ progress::-webkit-progress-bar{background:var(--linha)}progress::-webkit-progres
 #arte{display:block;width:100%;max-width:300px;height:auto;margin:14px auto;border-radius:14px;border:1px solid var(--linha)}.split{border-top:1px solid var(--linha);margin-top:14px;padding-top:14px}
 #app textarea#campanha{width:100%}.v-gestor form.card{display:grid;gap:16px;margin-top:18px}
 .meters progress{margin:0}.meters progress::-webkit-progress-value{background:var(--tinta)}.meters progress::-moz-progress-bar{background:var(--tinta)}
+
+/* Preço por barbeiro */
+.price small{display:block;font-size:.74rem;font-weight:400;color:var(--cinza,inherit);opacity:.75;text-align:right}.face small{font-size:.82rem;opacity:.8}

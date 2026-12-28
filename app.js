@@ -47,7 +47,8 @@ const BY = { pix: 'Pix', dinheiro: 'Dinheiro', credito: 'Crédito', debito: 'Dé
 const backTo = l => h`<button type="button" class="round" data-act="back" aria-label="Voltar para ${l}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>`;
 const CHEV = h`<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>`;
 const wa = p => 'https://wa.me/' + (p.length <= 11 ? '55' : '') + p;
-const priceOn = (promos, s, day) => Math.round(s.price_cents * (100 - Math.max(0, ...promos.filter(p => (!p.service_id || p.service_id === s.id) && day >= p.from_day && day <= p.to_day).map(p => p.percent))) / 100);
+const priceOf = (s, pro) => s.prices?.[pro] ?? s.price_cents;
+const priceOn = (promos, s, day, pro) => Math.round(priceOf(s, pro) * (100 - Math.max(0, ...promos.filter(p => (!p.service_id || p.service_id === s.id) && day >= p.from_day && day <= p.to_day).map(p => p.percent))) / 100);
 const cancelText = m => m < 60 ? m + ' minutos' : m === 60 ? '1 hora' : m / 60 + ' horas', brDay = d => d.slice(8) + '/' + d.slice(5, 7);
 const promoLine = (p, services) => `${p.service_id ? services.find(x => x.id === p.service_id)?.name || 'Serviço' : 'Todos os serviços'}, de ${brDay(p.from_day)} a ${brDay(p.to_day)}`;
 const PAY = { pix: 'Pix', dinheiro: 'Dinheiro', credito: 'Cartão de crédito', debito: 'Cartão de débito' };
@@ -110,8 +111,9 @@ const views = {
     const c = await api('GET', '/catalog'), d = draft;
     d.services = d.services.filter(id => c.services.some(s => s.id === id)); d.day ??= cfg.today; if (!d.services.length) d.step = 1;
     const sel = d.services.map(id => c.services.find(s => s.id === id)), qty = id => d.services.filter(x => x === id).length;
-    const cost = s => priceOn(c.promos, s, d.day), tag = s => cost(s) < s.price_cents ? h`<s class="muted">${money(s.price_cents)}</s> ${money(cost(s))}` : money(s.price_cents), total = sel.reduce((n, s) => n + cost(s), 0), dur = sel.reduce((n, s) => n + s.minutes, 0), what = names({ items: sel });
+    const cost = (s, p = d.pro) => priceOn(c.promos, s, d.day, p), sum = p => sel.reduce((n, s) => n + cost(s, p), 0), tag = (s, p = d.pro) => cost(s, p) < priceOf(s, p) ? h`<s class="muted">${money(priceOf(s, p))}</s> ${money(cost(s, p))}` : money(priceOf(s, p)), dur = sel.reduce((n, s) => n + s.minutes, 0), what = names({ items: sel });
     const pros = c.pros.filter(p => sel.every(s => s.pros.includes(p.id))); if (!pros.some(p => p.id === d.pro)) d.pro = (pros.find(p => p.id === user.fav_pro) || pros[0])?.id ?? null;
+    const total = sum(d.pro), sums = pros.map(p => sum(p.id)), least = Math.min(...sums), vary = sums.some(x => x !== least), cheap = s => s.pros.reduce((a, b) => cost(s, b) < cost(s, a) ? b : a, s.pros[0]), from = s => s.pros.some(p => cost(s, p) !== cost(s, cheap(s)));
     const { slots, plans } = d.step > 1 && d.pro ? await api('GET', `/slots?services=${d.services}&pro=${d.pro}&day=${d.day}`) : { slots: [], plans: {} };
     const gap = l => !!l?.some((p, k) => k && p.start !== l[k - 1].end), also = l => l.slice(1).map(p => hm(p.start)).join(' e ');
     if (d.step > 1 && !slots.includes(d.start)) { d.start = null; d.step = 2; }
@@ -120,15 +122,15 @@ const views = {
     const bar = (info, sub, act, label, ok, v) => h`<div class="bar ${ok ? 'ready' : ''}">${d.step > 1 && pro && ava(pro)}<div class="grow"><strong class="num">${info}</strong><span class="small muted">${sub}</span></div><button type="button" class="btn main" data-act="${act}" data-v="${v}" ${new Raw(ok ? '' : 'disabled')}>${label}</button></div>`;
 
     if (d.step === 1) return shell('agendar', h`${head('O que vamos fazer?')}<input type="search" id="busca" value="${search}" placeholder="Buscar serviço" aria-label="Buscar serviço">
-      <div class="services">${c.services.map(s => { const n = qty(s.id); return h`<div class="service ${n ? 'on' : ''}" data-nome="${fold(s.name)}"><button type="button" class="tap" data-act="service" data-v="${s.id}" aria-pressed="${n > 0}"><span class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${glyph(s.name)}"/></svg></span><span class="grow"><h3>${s.name}</h3><span class="small muted">${s.minutes} min</span></span><span class="price num">${tag(s)}</span></button>
+      <div class="services">${c.services.map(s => { const n = qty(s.id); return h`<div class="service ${n ? 'on' : ''}" data-nome="${fold(s.name)}"><button type="button" class="tap" data-act="service" data-v="${s.id}" aria-pressed="${n > 0}"><span class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${glyph(s.name)}"/></svg></span><span class="grow"><h3>${s.name}</h3><span class="small muted">${s.minutes} min</span></span><span class="price num">${from(s) && h`<small>a partir de</small>`}${tag(s, cheap(s))}</span></button>
         ${n > 0 && h`<div class="qty"><span>Pessoas</span><button type="button" data-act="less" data-v="${s.id}" aria-label="Uma pessoa a menos">−</button><strong class="num">${n}</strong><button type="button" data-act="more" data-v="${s.id}" aria-label="Uma pessoa a mais" ${new Raw(d.services.length >= 8 ? 'disabled' : '')}>+</button></div>`}</div>`; })}</div><p class="muted" id="nada" hidden>Nenhum serviço com esse nome.</p>
-      ${sel.length > 0 && bar(money(total), what + ', ' + dur + ' min', 'step', 'Escolher horário', true, 2)}`);
+      ${sel.length > 0 && bar(money(pros.length ? least : sel.reduce((n, s) => n + cost(s, cheap(s)), 0)), (vary ? 'ou mais, ' : '') + what + ', ' + dur + ' min', 'step', 'Escolher horário', true, 2)}`);
 
     if (d.step === 2) {
       const parts = [['Manhã', s => s < 720], ['Tarde', s => s >= 720 && s < 1080], ['Noite', s => s >= 1080]].map(([n, f]) => [n, slots.filter(f)]);
       if (!parts.find(p => p[0] === d.part)?.[1].length) d.part = parts.find(p => p[1].length)?.[0];
       return shell('agendar', h`${head('Quando fica bom?')}${!pros.length ? h`<p class="lead">Nenhum profissional faz todos esses serviços juntos. Marque em horários separados.</p>` : h`
-        <div class="faces" role="group" aria-label="Profissional">${pros.map(p => h`<button type="button" class="face" data-act="pro" data-v="${p.id}" aria-pressed="${String(p.id === d.pro)}">${ava(p)}<span>${p.name}</span></button>`)}</div>
+        <div class="faces" role="group" aria-label="Profissional">${pros.map(p => h`<button type="button" class="face" data-act="pro" data-v="${p.id}" aria-pressed="${String(p.id === d.pro)}">${ava(p)}<span>${p.name}</span><small class="num">${money(sum(p.id))}</small></button>`)}</div>
         <div class="card"><div class="row between"><h2>${cap(date(d.day, { month: 'long', year: 'numeric' }))}</h2><span class="small muted">${longDay(d.day).split(',')[0]}</span></div>
         <div class="strip" id="days">${Array.from({ length: cfg.horizon + 1 }, (_, k) => plus(cfg.today, k)).map(x => { const off = !c.week.some(w => w.weekday === new Date(x + 'T12:00:00Z').getUTCDay()); return h`<button type="button" class="${off ? 'off' : ''}" data-act="day" data-v="${x}" aria-pressed="${String(x === d.day)}" aria-label="${date(x, { weekday: 'long', day: 'numeric', month: 'long' })}"><span>${date(x, { weekday: 'short' }).slice(0, 3)}</span><b class="num">${+x.slice(8)}</b></button>`; })}</div></div>
         ${slots.length ? h`<div class="parts" role="group" aria-label="Período">${parts.map(([n, l]) => h`<button type="button" data-act="part" data-v="${n}" aria-pressed="${String(n === d.part)}" ${new Raw(l.length ? '' : 'disabled')}>${n}<span class="num">${l.length}</span></button>`)}</div>
@@ -264,7 +266,8 @@ const views = {
       ${item('gestao/despesas', 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6', 'Despesas', f.open.n ? plural(f.open.n, 'conta em aberto', 'contas em aberto') + ', ' + money(f.open.cents) : 'Nada em aberto', f.open.late)}
       <button type="button" class="line-item" data-act="sheet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M8 11l4 4 4-4M5 20h14"/></svg><span class="grow"><h3>Planilha do mês</h3><span class="small muted">Para o contador</span></span>${CHEV}</button></div></section>
       <section><h2>Equipe</h2><div class="menu hub">${item('gestao/equipe', 'M12 11a4 4 0 100-8 4 4 0 000 8zM5 21a7 7 0 0114 0M16 16.500h4', 'Pagamento de funcionários', 'Salário, vales, bônus e comissão')}
-      ${item('gestao/comissao', 'M6 18L18 6M7.500 9a2 2 0 100-4 2 2 0 000 4zM16.500 19a2 2 0 100-4 2 2 0 000 4z', 'Comissões', 'Quanto pagar a cada barbeiro')}</div></section>
+      ${item('gestao/comissao', 'M6 18L18 6M7.500 9a2 2 0 100-4 2 2 0 000 4zM16.500 19a2 2 0 100-4 2 2 0 000 4z', 'Comissões', 'Quanto pagar a cada barbeiro')}
+      ${item('gestao/precos', 'M4 12l8-8h8v8l-8 8zM16 8v.01', 'Preços por barbeiro', 'Quanto cada um cobra')}</div></section>
       <section><h2>Estoque</h2><div class="menu hub">${item('gestao/estoque', 'M4 8l8-4 8 4v9l-8 4-8-4zM4 8l8 4 8-4M12 12v9', 'Estoque de produtos', f.low ? plural(f.low, 'produto acabando', 'produtos acabando') : 'Pomada, gel e outros', f.low)}</div></section>
       <section><h2>Clientes e marketing</h2><div class="menu hub">${item('gestao/promocoes', 'M4 12l8-8h8v8l-8 8zM16 8v.01', 'Promoções', f.promos ? plural(f.promos, 'ativa ou agendada', 'ativas ou agendadas') : 'Crie um desconto')}
       ${item('gestao/divulgar', 'M4 10v4h4l8 5V5l-8 5zM19 9a4 4 0 010 6', 'Divulgação', 'Mensagem pronta para cada cliente')}
@@ -283,7 +286,7 @@ const views = {
         <div class="parts" role="group" aria-label="Cliente">${[['', 'Já é cliente'], ['1', 'Cliente novo']].map(([v, n]) => h`<button type="button" data-act="nbNew" data-v="${v}" aria-pressed="${String(nb.fresh === !!v)}">${n}</button>`)}</div>
         ${nb.fresh ? h`<div class="fields">${field('n', 'Nome', { 'data-nb': 'name', value: nb.name, autocomplete: 'off', maxlength: 80 })}${field('p', 'Celular com DDD (opcional)', { type: 'tel', 'data-nb': 'phone', value: nb.phone, autocomplete: 'off', required: null })}</div>`
         : h`<input type="search" data-nb="q" value="${nb.q}" placeholder="Buscar por nome ou celular" aria-label="Buscar cliente"><div class="menu picks" data-clis="novo">${l.clients.map(x => h`<button type="button" class="line-item" data-cli="${fold(x.name)} ${x.phone}" data-act="nbWho" data-v="${x.id}"><span class="grow"><h3>${x.name}</h3><span class="small muted">${phoneText(x.phone)}</span></span></button>`)}</div><p class="muted" id="semcli" hidden>Ninguém com esse nome. Toque em Cliente novo.</p>`}`}</section>
-      <section><h2>Serviços</h2><div class="chips" role="group" aria-label="Serviços">${c.services.map(x => h`<button type="button" data-act="nbService" data-v="${x.id}" aria-pressed="${String(nb.services.includes(x.id))}">${x.name}, ${money(x.price_cents)}</button>`)}</div></section>
+      <section><h2>Serviços</h2><div class="chips" role="group" aria-label="Serviços">${c.services.map(x => h`<button type="button" data-act="nbService" data-v="${x.id}" aria-pressed="${String(nb.services.includes(x.id))}">${x.name}, ${money(priceOf(x, nb.pro))}</button>`)}</div></section>
       ${!sv.length ? h`<p class="muted actions">Escolha um serviço para ver os horários.</p>` : !pros.length ? h`<p class="muted actions">Nenhum profissional faz todos esses serviços.</p>` : h`${whenPick(c.week, pros, nb, slots, 'nb')}
       <section><label>Ou outra hora, para encaixe<input type="time" data-nb="t" value="${nb.t}"></label><p class="small muted">Use se a hora não está na lista. O app só recusa se já houver alguém ou se for fora do expediente.</p></section>
       <div class="actions">${btn('nbSave', 'Marcar horário', 'main wide')}</div>`}</div>`, 'novo');
@@ -414,6 +417,12 @@ const manage = {
       <section><h2>Entradas</h2>${all.length ? h`<div class="menu">${all.map(a => h`<button type="button" class="line-item" data-act="entry" data-k="${a.k}" data-id="${a.id}"><span class="grow"><h3>${a.client || (a.qty > 1 ? a.qty + ' ' : '') + a.what}</h3><span class="small muted">${a.client ? a.what + ', ' : 'Produto, '}${BY[a.method].toLowerCase()}</span></span><strong class="num">${money(a.cents)}</strong></button>`)}</div>` : h`<p class="muted">Nada recebido neste dia.</p>`}</section>
       ${d.outs.length > 0 && h`<section><div class="sec-head"><h2>Saídas</h2><strong class="num">${money(gone)}</strong></div><div class="menu">${d.outs.map(o => h`<div class="line-item"><span class="grow"><h3>${o.what}</h3><span class="small muted">${BY[o.method]}</span></span><strong class="num">${money(o.cents)}</strong></div>`)}</div></section>`}</div>`, 'gestor');
   },
+  async precos() {
+    const d = await api('GET', '/admin/setup');
+    return shell('gestao', h`<div class="page">${backTo('Gestão')}<h1>Preços por barbeiro</h1><p class="lead">Cada barbeiro pode cobrar um valor diferente pelo mesmo serviço.</p>${d.pros.map(p => h`<div class="desk"><div class="guest">${ava(p)}<div class="grow"><h3>${p.name}</h3></div>${btn('prices', 'Mudar preços', 'line mini', { id: p.id })}</div>
+      <dl class="lines">${d.services.filter(s => s.pros.includes(p.id)).map(s => h`<div><dt>${s.name}</dt><dd class="num">${money(priceOf(s, p.id))}</dd></div>`)}</dl></div>`)}
+      <p class="small muted actions">Para criar um serviço ou mudar o preço padrão, use Ajustes.</p></div>`, 'gestor');
+  },
   async estoque() {
     const d = await api('GET', '/admin/stock'); manage.stock = d.products;
     const buy = d.products.filter(p => p.stock !== null && p.stock <= p.min_stock).sort((a, b) => a.stock - b.stock), ok = d.products.filter(p => !buy.includes(p));
@@ -541,11 +550,12 @@ const acts = {
   item: e => { const { kind } = e, shop = kind === 'shop', pro = kind === 'pros', block = kind === 'blocks', x = shop ? setup.shop : setup[kind].find(i => i.id === +e.id), name = block ? `${x.pro}, ${shortDay(x.day)}` : x.name || 'Sua barbearia', pic = shop ? x.cover : x.photo, photo = { kind: shop ? 'cover' : 'pro', id: e.id };
     const sub = pro ? proSub(x) : shop ? x.address : block ? `${hm(x.start_min)} a ${hm(x.end_min)}${x.reason ? ', ' + x.reason : ''}` : kind === 'services' ? `${x.minutes} min, ${money(x.price_cents)}, ${x.points} pontos` : kind === 'rewards' ? x.cost + ' pontos' : money(x.price_cents);
     modal(h`<div class="sheet"><div class="sheet-top">${pro && ava(x)}<div class="grow"><h2>${name}</h2><p class="muted">${sub}</p></div></div><div class="opts">
-      ${(pro || shop) && btn('photo', pic ? 'Trocar foto' : 'Pôr foto', '', photo)}${pro && [btn('hours', 'Horários de trabalho', '', { id: e.id }), btn('access', x.login ? 'Trocar e-mail ou senha de acesso' : 'Criar acesso para o barbeiro', '', { id: e.id })]}${!block && (shop ? btn('shop', 'Editar dados') : btn('edit', pro ? 'Editar nome' : 'Editar', '', { kind, id: e.id }))}
+      ${(pro || shop) && btn('photo', pic ? 'Trocar foto' : 'Pôr foto', '', photo)}${pro && [btn('hours', 'Horários de trabalho', '', { id: e.id }), btn('prices', 'Preços dele', '', { id: e.id }), btn('access', x.login ? 'Trocar e-mail ou senha de acesso' : 'Criar acesso para o barbeiro', '', { id: e.id })]}${!block && (shop ? btn('shop', 'Editar dados') : btn('edit', pro ? 'Editar nome' : 'Editar', '', { kind, id: e.id }))}
       ${(pro || shop) && pic && btn('unphoto', 'Tirar foto', 'danger', photo)}${pro && x.login && btn('unaccess', 'Tirar acesso ao app', 'danger', { id: e.id, name: x.name })}${!shop && btn('remove', 'Remover ' + (block ? 'bloqueio' : TITLE[kind]), 'danger', { kind, id: e.id, name: block ? 'este bloqueio' : x.name })}</div><button type="button" class="btn line wide" data-close>Fechar</button></div>`); },
   demo: async e => { user = (await api('POST', '/demo-login', { role: e.role })).user; location.hash = TABS[area()][0][0]; await render(); },
   logout: () => go(async () => { await api('POST', '/logout'); user = null; draft = blank(); location.hash = 'entrar'; }),
   service: e => { const v = +e.v, s = draft.services; draft.services = s.includes(v) ? s.filter(x => x !== v) : [...s, v]; return render(); },
+  prices: async e => { const d = await api('GET', '/admin/setup'), p = d.pros.find(x => x.id === +e.id); formModal('Preços de ' + p.name, 'prices', [h`<p class="small muted">Vale para os próximos agendamentos. Quem já marcou mantém o preço.</p>`, d.services.filter(s => s.pros.includes(p.id)).map(s => reais('s' + s.id, `${s.name} (padrão ${money(s.price_cents)})`, priceOf(s, p.id)))], h`data-id="${p.id}"`); },
   stepBack: async () => { if (draft.step === 1) { location.hash = 'inicio'; return; } draft.step--; await render(); scrollTo(0, 0); },
   step: async e => { draft.step = +e.v; await render(); scrollTo(0, 0); },
   part: e => { draft.part = e.v; draft.start = null; return render(); },
@@ -684,6 +694,7 @@ const submits = {
   async client(f, d) { await api('PUT', '/admin/clients/' + d.id, f); $('#dlg').close(); await go(() => {}, 'Cliente salvo.'); },
   async sell(f) { await api('POST', '/admin/sales', { product: +f.product, qty: +f.qty, method: f.method }); $('#dlg').close(); await go(() => {}, 'Venda registrada.'); },
   async closeDay(f) { const c = v => Math.round(Number(v) * 100), r = await api('POST', '/admin/close', { day: cashDay, start: c(f.start), counted: c(f.counted), note: f.note }); $('#dlg').close(); await go(() => {}, r.diff ? `${r.diff < 0 ? 'Faltaram' : 'Sobraram'} ${money(Math.abs(r.diff))}.` : 'Caixa fechado, tudo certo.'); },
+  async prices(f, d) { await api('PUT', '/admin/prices/' + d.id, { prices: Object.entries(f).map(([k, v]) => ({ service: +k.slice(1), price_cents: cents(v) })) }); $('#dlg').close(); await go(() => {}, 'Preços salvos.'); },
   async goods(f) { const { id } = await api('POST', '/admin/products', { name: f.name, price_cents: cents(f.price) }); await api('POST', '/admin/stock/' + id, { kind: 'contagem', qty: +f.qty, note: 'Cadastro' }); await api('PUT', '/admin/stock/' + id, { min: +f.min, cost: cents(f.cost) }); $('#dlg').close(); await go(() => {}, 'Produto cadastrado.'); },
   async stock(f, d) { await api('POST', '/admin/stock/' + d.id, { kind: d.k, qty: +f.qty, paid: f.paid ? cents(f.paid) : 0, method: f.method, note: f.note }); $('#dlg').close(); await go(() => {}, 'Estoque atualizado.'); },
   async stockSet(f, d) { await api('PUT', '/admin/products/' + d.id, { name: f.name, price_cents: cents(f.price) }); await api('PUT', '/admin/stock/' + d.id, { min: +f.min, cost: cents(f.cost) }); $('#dlg').close(); await go(() => {}, 'Produto salvo.'); },

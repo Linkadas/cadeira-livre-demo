@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS pros(
 CREATE TABLE IF NOT EXISTS service_pros(
   service_id INTEGER NOT NULL REFERENCES services(id), pro_id INTEGER NOT NULL REFERENCES pros(id),
   PRIMARY KEY(service_id,pro_id)) STRICT;
+-- Preco proprio de cada barbeiro. Sem linha, vale o preco padrao do servico.
+CREATE TABLE IF NOT EXISTS pro_prices(
+  service_id INTEGER NOT NULL REFERENCES services(id), pro_id INTEGER NOT NULL REFERENCES pros(id),
+  price_cents INTEGER NOT NULL CHECK(price_cents>=0), PRIMARY KEY(service_id,pro_id)) STRICT;
 CREATE TABLE IF NOT EXISTS shop(
   id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL, address TEXT NOT NULL, phone TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS products(
@@ -272,7 +276,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
   const barred = u => { const lim = rules().miss_limit; return !!u.blocked || lim > 0 && db.get("SELECT COUNT(*) n FROM appointments WHERE user_id=? AND status='noshow' AND id>?", u.id, u.miss_from).n >= lim; };
   const promosNow = () => db.all('SELECT id,title,detail,percent,service_id,from_day,to_day FROM promos WHERE active=1 AND to_day>=? ORDER BY from_day,id', today());
   // Preço no dia do atendimento, com a maior promoção que vale para o serviço.
-  const priceOn = (s, day) => { const p = db.get('SELECT MAX(percent) p FROM promos WHERE active=1 AND service_id IN(0,?) AND ? BETWEEN from_day AND to_day', s.id, day).p || 0; return Math.round(s.price_cents * (100 - p) / 100); };
+  const priceOn = (s, day, pro) => { const own = db.get('SELECT price_cents c FROM pro_prices WHERE service_id=? AND pro_id=?', s.id, pro)?.c ?? s.price_cents, p = db.get('SELECT MAX(percent) p FROM promos WHERE active=1 AND service_id IN(0,?) AND ? BETWEEN from_day AND to_day', s.id, day).p || 0; return Math.round(own * (100 - p) / 100); };
   const promo = b => { const v = { title: text(b.title, 'título', 60, 2), detail: b.detail ? text(b.detail, 'descrição', 160) : '', percent: int(b.percent, 'desconto', 0, 90), service_id: int(b.service, 'serviço', 0, 1e9), from_day: validDay(b.from) ? b.from : bad('Confira o início.'), to_day: validDay(b.to) ? b.to : bad('Confira o fim.') };
     if (v.to_day < v.from_day) bad('O fim precisa ser depois do início.'); if (v.service_id && !db.get('SELECT 1 FROM services WHERE id=? AND active=1', v.service_id)) bad('Escolha o serviço.'); return v; };
   const product = id => db.get('SELECT * FROM products WHERE id=? AND active=1', id) || (() => { throw new Fail(404, 'Produto não encontrado.'); })();
@@ -288,7 +292,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
   const doers = id => db.all('SELECT sp.pro_id id FROM service_pros sp JOIN pros p ON p.id=sp.pro_id WHERE sp.service_id=? AND p.active=1', id).map(r => r.id);
   const restricted = id => !!db.get('SELECT 1 FROM service_pros WHERE service_id=?', id);
   const canDo = (pro, sv) => sv.every(s => !restricted(s.id) || doers(s.id).includes(pro));
-  const withPros = sv => { const all = db.all('SELECT id FROM pros WHERE active=1').map(p => p.id); return sv.map(s => ({ ...s, pros: restricted(s.id) ? doers(s.id) : all })); };
+  const withPros = sv => { const all = db.all('SELECT id FROM pros WHERE active=1').map(p => p.id); return sv.map(s => ({ ...s, pros: restricted(s.id) ? doers(s.id) : all, prices: Object.fromEntries(db.all('SELECT pro_id p,price_cents c FROM pro_prices WHERE service_id=?', s.id).map(r => [r.p, r.c])) })); };
   const photo = (kind, ref) => db.get('SELECT v FROM photos WHERE kind=? AND ref=?', kind, ref)?.v || null;
   const shop = () => {
     const s = db.get('SELECT * FROM shop WHERE id=1') || { name: '', address: '', phone: '', about: '', amenities: '[]', payments: '[]', whatsapp: '', instagram: '' };
@@ -345,7 +349,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     const parts = []; for (const p of plan) { const last = parts.at(-1); if (last && last.end === p.start) { last.end = p.end; last.services.push(...p.services); } else parts.push({ ...p, services: [...p.services] }); }
     const ids = parts.map(p => {
       const id = Number(db.run('INSERT INTO appointments(user_id,pro_id,day,start_min,end_min,created,reminders) VALUES(?,?,?,?,?,?,?)', userId, pro, day, p.start, p.end, now(), rem).lastInsertRowid);
-      for (const s of p.services) db.run('INSERT INTO appointment_items(appointment_id,service_id,name,minutes,price_cents,points) VALUES(?,?,?,?,?,?)', id, s.id, s.name, s.minutes, priceOn(s, day), s.points);
+      for (const s of p.services) db.run('INSERT INTO appointment_items(appointment_id,service_id,name,minutes,price_cents,points) VALUES(?,?,?,?,?,?)', id, s.id, s.name, s.minutes, priceOn(s, day, pro), s.points);
       return id;
     });
     if (ids.length > 1) for (const id of ids) db.run('UPDATE appointments SET party=? WHERE id=?', ids[0], id);
@@ -575,7 +579,10 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         const a = db.get("SELECT * FROM appointments WHERE id=? AND status='booked'", c.id); if (!a) throw new Fail(404, 'Este atendimento não está mais marcado.'); own(c, a.pro_id); own(c, pro);
         const sv = db.all('SELECT service_id id FROM appointment_items WHERE appointment_id=?', a.id); if (!canDo(pro, sv)) throw new Fail(409, 'Este profissional não faz um dos serviços.');
         const g = dayGrid(pro, day, a.id), end = start + a.end_min - a.start_min; if (!g || !g.starts.includes(start) || !g.open(start, end)) throw new Fail(409, 'Este horário acabou de ser ocupado. Escolha outro.');
-        db.run('UPDATE appointments SET pro_id=?,day=?,start_min=?,end_min=?,confirmed=0 WHERE id=?', pro, day, start, end, a.id); return { ok: true };
+        db.run('UPDATE appointments SET pro_id=?,day=?,start_min=?,end_min=?,confirmed=0 WHERE id=?', pro, day, start, end, a.id);
+        // Trocar de barbeiro troca o preço. Só mudar a hora mantém o que foi combinado.
+        if (pro !== a.pro_id) for (const i of db.all('SELECT DISTINCT s.id,s.price_cents FROM appointment_items i JOIN services s ON s.id=i.service_id WHERE i.appointment_id=?', a.id)) db.run('UPDATE appointment_items SET price_cents=? WHERE appointment_id=? AND service_id=?', priceOn(i, day, pro), a.id, i.id);
+        return { ok: true };
       });
     }],
     'GET /api/admin/cash': ['admin', c => {
@@ -621,6 +628,13 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       });
     }],
     'GET /api/admin/rules': ['admin', () => rules()],
+    // Preços de um barbeiro. Valor igual ao padrão volta a seguir o padrão.
+    'PUT /api/admin/prices/:id': ['admin', c => {
+      if (!db.get('SELECT 1 FROM pros WHERE id=? AND active=1', c.id)) throw new Fail(404, 'Profissional não encontrado.');
+      const l = c.body.prices; if (!Array.isArray(l) || !l.length || l.length > 200) bad('Confira os preços.');
+      return db.tx(() => { for (const x of l) { const id = int(x?.service, 'serviço', 1, 1e9), v = int(x.price_cents, 'preço', 0, 1e7), s = db.get('SELECT price_cents FROM services WHERE id=? AND active=1', id) || bad('Escolha o serviço.');
+        db.run('DELETE FROM pro_prices WHERE service_id=? AND pro_id=?', id, c.id); if (v !== s.price_cents) db.run('INSERT INTO pro_prices VALUES(?,?,?)', id, c.id, v); } return { ok: true }; });
+    }],
     'PUT /api/admin/rules': ['admin', c => { const b = c.body; db.run('UPDATE rules SET cancel_min=?,horizon=?,max_open=?,miss_limit=?,goal_cents=? WHERE id=1', [0, 30, 60, 120, 180, 360, 720, 1440].includes(b.cancel_min) ? b.cancel_min : bad('Confira o prazo para cancelar.'), int(b.horizon, 'dias de antecedência', 1, 90), int(b.max_open, 'horários por cliente', 1, 20), int(b.miss_limit, 'limite de faltas', 0, 20), int(b.goal_cents, 'meta', 0, 1e10)); return { ok: true }; }],
     'POST /api/admin/clients/:id/:action': ['admin', c => {
       const q = { block: 'blocked=1', free: 'blocked=0,miss_from=(SELECT COALESCE(MAX(id),0) FROM appointments)', mute: 'no_promo=1', unmute: 'no_promo=0', sent: 'last_promo=?' }[c.action]; if (!q) throw new Fail(404, 'Página não encontrada.');
@@ -1076,6 +1090,14 @@ async function seedAdmin(db, now = Date.now()) {
   db.run('UPDATE rules SET goal_cents=800000 WHERE id=1 AND goal_cents=0'); db.run("INSERT INTO demo_marks VALUES('administracao')"); return true;
 }
 
+// Exemplo de preço próprio, uma vez só.
+async function seedPrices(db) {
+  db.run('CREATE TABLE IF NOT EXISTS demo_marks(name TEXT PRIMARY KEY) STRICT');
+  if (db.get("SELECT 1 FROM demo_marks WHERE name='precos'")) return false;
+  db.run("INSERT OR IGNORE INTO pro_prices SELECT s.id,p.id,6500 FROM services s,pros p WHERE s.name='Corte' AND s.active=1 AND p.name='Davi' AND p.active=1 AND s.price_cents<>6500");
+  db.run("INSERT INTO demo_marks VALUES('precos')"); return true;
+}
+
 // Liga as telas ao servidor que roda no aparelho. Nada do que a pessoa digita sai daqui.
 const store = await new Promise((ok, no) => { const r = indexedDB.open('cadeira-livre', 1); r.onupgradeneeded = () => r.result.createObjectStore('banco'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const io = (mode, fn) => new Promise((ok, no) => { const t = store.transaction('banco', mode), r = fn(t.objectStore('banco')); t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => no(t.error); });
@@ -1089,6 +1111,7 @@ async function open() {
   if (await seedManage(db)) await save();
   if (await seedFinance(db)) await save();
   if (await seedAdmin(db)) await save();
+  if (await seedPrices(db)) await save();
   await photos(db).catch(e => console.warn('fotos', e));
   handler = createApp({ db, demo: true });
 }
