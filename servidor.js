@@ -183,6 +183,25 @@ function openDb(path) {
     CREATE TABLE IF NOT EXISTS payouts(
     id INTEGER PRIMARY KEY AUTOINCREMENT, pro_id INTEGER NOT NULL REFERENCES pros(id), from_day TEXT NOT NULL, to_day TEXT NOT NULL,
     n INTEGER NOT NULL, base_cents INTEGER NOT NULL, percent INTEGER NOT NULL, amount_cents INTEGER NOT NULL, created INTEGER NOT NULL) STRICT;`);
+  // Financeiro: funcionários, vales, pagamentos e contas a pagar.
+  if (!has('payouts', 'day')) raw.exec("ALTER TABLE payouts ADD COLUMN day TEXT NOT NULL DEFAULT ''; UPDATE payouts SET day=date(created/1000,'unixepoch','-3 hours')");
+  if (!has('payouts', 'method')) raw.exec("ALTER TABLE payouts ADD COLUMN method TEXT NOT NULL DEFAULT ''");
+  if (!has('payouts', 'pay_id')) raw.exec('ALTER TABLE payouts ADD COLUMN pay_id INTEGER NOT NULL DEFAULT 0');
+  raw.exec(`CREATE TABLE IF NOT EXISTS staff(
+    id INTEGER PRIMARY KEY, pro_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, role TEXT NOT NULL, salary_cents INTEGER NOT NULL DEFAULT 0 CHECK(salary_cents>=0), active INTEGER NOT NULL DEFAULT 1) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS staff_pro ON staff(pro_id) WHERE pro_id>0;
+    CREATE TABLE IF NOT EXISTS staff_pays(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, staff_id INTEGER NOT NULL REFERENCES staff(id), month TEXT NOT NULL, day TEXT NOT NULL, salary_cents INTEGER NOT NULL, commission_cents INTEGER NOT NULL,
+    bonus_cents INTEGER NOT NULL, discount_cents INTEGER NOT NULL, advance_cents INTEGER NOT NULL, total_cents INTEGER NOT NULL CHECK(total_cents>=0), method TEXT NOT NULL, created INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS staff_entries(
+    id INTEGER PRIMARY KEY, staff_id INTEGER NOT NULL REFERENCES staff(id), kind TEXT NOT NULL CHECK(kind IN('vale','bonus','desconto')), cents INTEGER NOT NULL CHECK(cents>0),
+    day TEXT NOT NULL, method TEXT NOT NULL, note TEXT NOT NULL, pay_id INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS bills(
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, cents INTEGER NOT NULL, dom INTEGER NOT NULL, from_month TEXT NOT NULL, until_month TEXT NOT NULL DEFAULT '') STRICT;
+    CREATE TABLE IF NOT EXISTS expenses(
+    id INTEGER PRIMARY KEY, bill_id INTEGER NOT NULL DEFAULT 0, month TEXT NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL, cents INTEGER NOT NULL CHECK(cents>0),
+    due TEXT NOT NULL, paid_day TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT '', gone INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS expense_bill ON expenses(bill_id,month) WHERE bill_id>0;`);
   const cache = new Map();
   const st = sql => { if (!cache.has(sql)) cache.set(sql, raw.prepare(sql)); return cache.get(sql); };
   return {
@@ -318,10 +337,42 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     const plans = db.all("SELECT p.id,u.name client,p.name what,p.price_cents cents,p.method FROM purchases p JOIN users u ON u.id=p.user_id WHERE p.status='active' AND p.starts=? ORDER BY p.id", day);
     const sales = db.all('SELECT id,name what,qty,total_cents cents,method FROM sales WHERE day=? ORDER BY id', day), by = { pix: 0, dinheiro: 0, credito: 0, debito: 0, '': 0 };
     for (const x of [...appts, ...plans, ...sales]) by[x.method] += x.cents;
-    return { appts, plans, sales, by, total: Object.values(by).reduce((a, b) => a + b, 0) };
+    const outs = outsOf(day, day), outCash = outs.reduce((n, x) => n + (x.method === 'dinheiro' ? x.cents : 0), 0);
+    return { appts, plans, sales, outs, outCash, by, total: Object.values(by).reduce((a, b) => a + b, 0) };
   }
   // Base da comissão: preço de tabela dos serviços concluídos, também quando um plano cobre o serviço.
   const dueOf = (pro, from, to) => db.get("SELECT COUNT(DISTINCT a.id) n,COALESCE(SUM(i.price_cents),0) base FROM appointments a JOIN appointment_items i ON i.appointment_id=a.id WHERE a.status='done' AND a.payout=0 AND a.pro_id=? AND a.day BETWEEN ? AND ?", pro, from, to);
+  // Financeiro. Sai do caixa: contas pagas, vales, pagamentos de funcionário e comissões avulsas.
+  // O pagamento já vem sem o vale, e o vale conta no dia em que foi dado: nada entra duas vezes.
+  const monthOf = v => v === undefined || v === null || v === '' ? today().slice(0, 7) : typeof v === 'string' && validDay(v + '-01') ? v : bad('Mês inválido.');
+  const nextMonth = (m, n = 1) => { const x = Number(m.slice(0, 4)) * 12 + Number(m.slice(5)) - 1 + n; return `${Math.floor(x / 12)}-${String(x % 12 + 1).padStart(2, '0')}`; };
+  const monthEnd = m => addDays(nextMonth(m) + '-01', -1);
+  const CATEGORIES = ['aluguel', 'contas', 'produtos', 'equipamento', 'impostos', 'divulgacao', 'outros'];
+  const outsOf = (from, to) => db.all(`SELECT 'expense' k,id,name what,cents,method,paid_day day,category FROM expenses WHERE gone=0 AND paid_day BETWEEN ? AND ?
+    UNION ALL SELECT 'vale',e.id,'Vale de '||s.name,e.cents,e.method,e.day,'funcionarios' FROM staff_entries e JOIN staff s ON s.id=e.staff_id WHERE e.kind='vale' AND e.day BETWEEN ? AND ?
+    UNION ALL SELECT 'pay',p.id,'Pagamento de '||s.name,p.total_cents,p.method,p.day,'funcionarios' FROM staff_pays p JOIN staff s ON s.id=p.staff_id WHERE p.day BETWEEN ? AND ?
+    UNION ALL SELECT 'payout',o.id,'Comissão de '||p.name,o.amount_cents,o.method,o.day,'funcionarios' FROM payouts o JOIN pros p ON p.id=o.pro_id WHERE o.pay_id=0 AND o.day BETWEEN ? AND ? ORDER BY 6,1,2`, from, to, from, to, from, to, from, to);
+  const incomeOf = (from, to) => { const g = q => db.get(q, from, to).n; return {
+    visits: g("SELECT COALESCE(SUM(paid_cents),0) n FROM appointments WHERE status='done' AND day BETWEEN ? AND ?"), plans: g("SELECT COALESCE(SUM(price_cents),0) n FROM purchases WHERE status='active' AND starts BETWEEN ? AND ?"),
+    sales: g('SELECT COALESCE(SUM(total_cents),0) n FROM sales WHERE day BETWEEN ? AND ?') }; };
+  // Contas que se repetem ganham uma cópia por mês, até o mês atual ou o próximo.
+  function fillBills(upTo) {
+    const last = nextMonth(today().slice(0, 7)); if (upTo > last) upTo = last;
+    for (const b of db.all('SELECT * FROM bills')) for (let m = b.from_month; m <= upTo && (!b.until_month || m <= b.until_month); m = nextMonth(m)) {
+      const due = `${m}-${String(Math.min(b.dom, Number(monthEnd(m).slice(8)))).padStart(2, '0')}`;
+      db.run('INSERT INTO expenses(bill_id,month,name,category,cents,due,created) SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM expenses WHERE bill_id=? AND month=?)', b.id, m, b.name, b.category, b.cents, due, now(), b.id, m);
+    }
+  }
+  const syncStaff = () => db.run("INSERT INTO staff(pro_id,name,role) SELECT id,name,'Barbeiro' FROM pros WHERE active=1 AND NOT EXISTS(SELECT 1 FROM staff WHERE pro_id=pros.id)");
+  // O que falta acertar com a pessoa até o fim do mês.
+  function owed(s, month) {
+    const end = monthEnd(month), sum = k => db.get('SELECT COALESCE(SUM(cents),0) n FROM staff_entries WHERE staff_id=? AND kind=? AND pay_id=0 AND day<=?', s.id, k, end).n;
+    const percent = s.pro_id ? db.get('SELECT commission c FROM pros WHERE id=?', s.pro_id).c : 0, d = s.pro_id ? dueOf(s.pro_id, '2000-01-01', end) : { n: 0, base: 0 };
+    const x = { salary: db.get('SELECT 1 FROM staff_pays WHERE staff_id=? AND month=? AND salary_cents>0', s.id, month) ? 0 : s.salary_cents, percent, n: d.n, base: d.base, commission: Math.round(d.base * percent / 100), bonus: sum('bonus'), discount: sum('desconto'), advance: sum('vale') };
+    return { ...x, total: x.salary + x.commission + x.bonus - x.discount - x.advance };
+  }
+  const staffAt = id => db.get('SELECT s.*,COALESCE((SELECT name FROM pros p WHERE p.id=s.pro_id),s.name) name FROM staff s WHERE s.id=?', id) || (() => { throw new Fail(404, 'Funcionário não encontrado.'); })();
+  const expense = b => ({ name: text(b.name, 'nome', 80, 2), category: CATEGORIES.includes(b.category) ? b.category : bad('Escolha o tipo da despesa.'), cents: int(b.cents, 'valor', 1, 1e9), due: validDay(b.due) ? b.due : bad('Confira o vencimento.') });
   // Conta de barbeiro só alcança o que é dele. A do dono alcança tudo.
   const own = (c, pro) => { if (c.user.pro_id && c.user.pro_id !== pro) throw new Fail(403, 'Isto é de outro profissional.'); };
   const dropAccess = pro => { for (const u of db.all('SELECT id FROM users WHERE pro_id=?', pro)) { db.run('DELETE FROM sessions WHERE user_id=?', u.id); db.run('DELETE FROM user_photos WHERE user_id=?', u.id); db.run('DELETE FROM users WHERE id=?', u.id); } };
@@ -518,7 +569,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     'POST /api/admin/close': ['admin', c => {
       const b = c.body, day = b.day; if (!validDay(day) || day > today()) bad('Escolha um dia até hoje.');
       const start = int(b.start, 'troco inicial', 0, 1e8), counted = int(b.counted, 'dinheiro contado', 0, 1e8), note = b.note ? text(b.note, 'observação', 200) : '';
-      return db.tx(() => { const x = cashOf(day), expected = start + x.by.dinheiro;
+      return db.tx(() => { const x = cashOf(day), expected = start + x.by.dinheiro - x.outCash;
         db.run('INSERT INTO closings VALUES(?,?,?,?,?,?,?) ON CONFLICT(day) DO UPDATE SET start_cents=excluded.start_cents,counted_cents=excluded.counted_cents,expected_cents=excluded.expected_cents,total_cents=excluded.total_cents,note=excluded.note,created=excluded.created', day, start, counted, expected, x.total, note, now());
         return { expected, diff: counted - expected }; });
     }],
@@ -534,11 +585,74 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         const p = db.get('SELECT commission FROM pros WHERE id=?', c.id); if (!p) throw new Fail(404, 'Profissional não encontrado.');
         const d = dueOf(c.id, from, to), amount = Math.round(d.base * p.commission / 100); if (!amount) throw new Fail(409, 'Não há comissão a pagar neste período.');
         if (amount !== c.body.amount) throw new Fail(409, 'O valor mudou. Confira de novo antes de registrar.');
-        const id = Number(db.run('INSERT INTO payouts(pro_id,from_day,to_day,n,base_cents,percent,amount_cents,created) VALUES(?,?,?,?,?,?,?,?)', c.id, from, to, d.n, d.base, p.commission, amount, now()).lastInsertRowid);
+        const id = Number(db.run('INSERT INTO payouts(pro_id,from_day,to_day,n,base_cents,percent,amount_cents,day,method,created) VALUES(?,?,?,?,?,?,?,?,?,?)', c.id, from, to, d.n, d.base, p.commission, amount, today(), payBy(c.body.method), now()).lastInsertRowid);
         db.run("UPDATE appointments SET payout=? WHERE status='done' AND payout=0 AND pro_id=? AND day BETWEEN ? AND ?", id, c.id, from, to); return { id, amount };
       });
     }],
-    'DELETE /api/admin/payouts/:id': ['admin', c => db.tx(() => { db.run('UPDATE appointments SET payout=0 WHERE payout=?', c.id); return changed(db.run('DELETE FROM payouts WHERE id=?', c.id), 'Este pagamento já foi desfeito.'); })],
+    'GET /api/admin/finance': ['admin', c => {
+      const month = monthOf(c.q.get('month')); db.tx(() => fillBills(today().slice(0, 7)));
+      const at = m => { const i = incomeOf(m + '-01', monthEnd(m)), outs = outsOf(m + '-01', monthEnd(m)), cats = {}; for (const o of outs) cats[o.category] = (cats[o.category] || 0) + o.cents;
+        const inn = i.visits + i.plans + i.sales, out = outs.reduce((n, o) => n + o.cents, 0); return { month: m, ...i, in: inn, out, profit: inn - out, cats }; };
+      const open = db.get("SELECT COUNT(*) n,COALESCE(SUM(cents),0) cents,COALESCE(SUM(due<?),0) late FROM expenses WHERE gone=0 AND paid_day='' AND due<=?", today(), monthEnd(month));
+      return { today: today(), ...at(month), open, months: Array.from({ length: 6 }, (_, k) => at(nextMonth(month, -k))).map(({ month: m, in: i, out, profit }) => ({ month: m, in: i, out, profit })) };
+    }],
+    'GET /api/admin/expenses': ['admin', c => {
+      const month = monthOf(c.q.get('month')); db.tx(() => fillBills(month));
+      return { today: today(), month, list: db.all("SELECT e.*,COALESCE((SELECT until_month='' FROM bills b WHERE b.id=e.bill_id),0) repeats FROM expenses e WHERE gone=0 AND (month=? OR (paid_day='' AND due<?)) ORDER BY paid_day<>'',due,id", month, month + '-01') };
+    }],
+    'POST /api/admin/expenses': ['admin', c => {
+      const e = expense(c.body), method = payBy(c.body.method), month = e.due.slice(0, 7);
+      if (c.body.repeat && month < nextMonth(today().slice(0, 7), -12)) bad('Para repetir, o vencimento pode ser de até 12 meses atrás.');
+      return db.tx(() => { const bill = c.body.repeat ? Number(db.run('INSERT INTO bills(name,category,cents,dom,from_month) VALUES(?,?,?,?,?)', e.name, e.category, e.cents, Number(e.due.slice(8)), month).lastInsertRowid) : 0;
+        return { id: Number(db.run('INSERT INTO expenses(bill_id,month,name,category,cents,due,paid_day,method,created) VALUES(?,?,?,?,?,?,?,?,?)', bill, month, e.name, e.category, e.cents, e.due, method ? today() : '', method, now()).lastInsertRowid) }; });
+    }],
+    // Vale só para este mês. A conta de repetição mantém o mês original.
+    'PUT /api/admin/expenses/:id': ['admin', c => { const e = expense(c.body); return changed(db.run('UPDATE expenses SET name=?,category=?,cents=?,due=?,month=CASE WHEN bill_id>0 THEN month ELSE ? END WHERE id=? AND gone=0', e.name, e.category, e.cents, e.due, e.due.slice(0, 7), c.id), 'Despesa não encontrada.'); }],
+    'POST /api/admin/expenses/:id/:action': ['admin', c => {
+      if (c.action === 'pay') return changed(db.run("UPDATE expenses SET paid_day=?,method=? WHERE id=? AND gone=0 AND paid_day=''", today(), payBy(c.body.method) || bad('Escolha a forma de pagamento.'), c.id), 'Esta conta já foi paga.');
+      if (c.action === 'unpay') return changed(db.run("UPDATE expenses SET paid_day='',method='' WHERE id=? AND gone=0 AND paid_day<>''", c.id), 'Esta conta não está paga.');
+      if (c.action === 'remove') return changed(db.run('UPDATE expenses SET gone=1 WHERE id=? AND gone=0', c.id), 'Esta despesa já saiu da lista.');
+      if (c.action === 'stop') return db.tx(() => { const e = db.get('SELECT * FROM expenses WHERE id=? AND bill_id>0', c.id); if (!e) throw new Fail(404, 'Esta despesa não se repete.');
+        db.run('UPDATE bills SET until_month=? WHERE id=?', e.month, e.bill_id); db.run("DELETE FROM expenses WHERE bill_id=? AND month>? AND paid_day=''", e.bill_id, e.month); return { ok: true }; });
+      throw new Fail(404, 'Página não encontrada.');
+    }],
+    'GET /api/admin/staff': ['admin', c => {
+      const month = monthOf(c.q.get('month')); syncStaff();
+      return { today: today(), month, staff: db.all("SELECT s.id FROM staff s LEFT JOIN pros p ON p.id=s.pro_id WHERE s.active=1 AND (s.pro_id=0 OR p.active=1 OR EXISTS(SELECT 1 FROM appointments a WHERE a.pro_id=s.pro_id AND a.status='done' AND a.payout=0) OR EXISTS(SELECT 1 FROM staff_entries e WHERE e.staff_id=s.id AND e.pay_id=0)) ORDER BY s.pro_id=0,s.id").map(({ id }) => { const s = staffAt(id);
+        return { ...s, photo: s.pro_id ? photo('pro', s.pro_id) : 0, owed: owed(s, month), entries: db.all('SELECT * FROM staff_entries WHERE staff_id=? AND pay_id=0 AND day<=? ORDER BY day DESC,id DESC', id, monthEnd(month)), pays: db.all('SELECT * FROM staff_pays WHERE staff_id=? ORDER BY id DESC LIMIT 12', id), paid: db.get('SELECT COALESCE(SUM(total_cents),0) n FROM staff_pays WHERE staff_id=? AND month=?', id, month).n }; }) };
+    }],
+    'POST /api/admin/staff': ['admin', c => ({ id: Number(db.run('INSERT INTO staff(name,role,salary_cents) VALUES(?,?,?)', text(c.body.name, 'nome', 80, 2), text(c.body.role, 'função', 40, 2), int(c.body.salary, 'salário', 0, 1e9)).lastInsertRowid) })],
+    // O nome do barbeiro vem de Ajustes.
+    'PUT /api/admin/staff/:id': ['admin', c => { const s = staffAt(c.id); return changed(db.run('UPDATE staff SET name=?,role=?,salary_cents=? WHERE id=?', s.pro_id ? s.name : text(c.body.name, 'nome', 80, 2), text(c.body.role, 'função', 40, 2), int(c.body.salary, 'salário', 0, 1e9), c.id), 'Funcionário não encontrado.'); }],
+    'DELETE /api/admin/staff/:id': ['admin', c => {
+      const s = staffAt(c.id); if (s.pro_id) throw new Fail(409, 'Barbeiros são removidos em Ajustes.');
+      if (db.get('SELECT 1 FROM staff_entries WHERE staff_id=? AND pay_id=0', c.id)) throw new Fail(409, 'Acerte ou apague os lançamentos em aberto antes de remover.');
+      return changed(db.run('UPDATE staff SET active=0 WHERE id=? AND active=1', c.id), 'Funcionário já removido.');
+    }],
+    'POST /api/admin/staff/:id/entry': ['admin', c => {
+      const b = c.body, s = staffAt(c.id), kind = ['vale', 'bonus', 'desconto'].includes(b.kind) ? b.kind : bad('Escolha o tipo.'), method = kind === 'vale' ? payBy(b.method) || bad('Escolha a forma de pagamento.') : '';
+      return { id: Number(db.run('INSERT INTO staff_entries(staff_id,kind,cents,day,method,note,created) VALUES(?,?,?,?,?,?,?)', s.id, kind, int(b.cents, 'valor', 1, 1e9), today(), method, b.note ? text(b.note, 'observação', 120) : '', now()).lastInsertRowid) };
+    }],
+    'DELETE /api/admin/entries/:id': ['admin', c => changed(db.run('DELETE FROM staff_entries WHERE id=? AND pay_id=0', c.id), 'Este lançamento já foi acertado. Desfaça o pagamento antes.')],
+    'POST /api/admin/staff/:id/pay': ['admin', c => {
+      const month = monthOf(c.body.month), method = payBy(c.body.method) || bad('Escolha a forma de pagamento.'); if (month > today().slice(0, 7)) bad('Escolha um mês até o atual.');
+      return db.tx(() => {
+        const s = staffAt(c.id), o = owed(s, month), end = monthEnd(month); if (!(o.salary || o.commission || o.bonus || o.discount || o.advance)) throw new Fail(409, 'Não há nada a pagar neste mês.');
+        if (o.total < 0) throw new Fail(409, 'Os vales e descontos passam do valor a pagar. O resto fica para o próximo acerto.');
+        if (o.total !== c.body.amount) throw new Fail(409, 'O valor mudou. Confira de novo antes de registrar.');
+        const id = Number(db.run('INSERT INTO staff_pays(staff_id,month,day,salary_cents,commission_cents,bonus_cents,discount_cents,advance_cents,total_cents,method,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.id, month, today(), o.salary, o.commission, o.bonus, o.discount, o.advance, o.total, method, now()).lastInsertRowid);
+        db.run('UPDATE staff_entries SET pay_id=? WHERE staff_id=? AND pay_id=0 AND day<=?', id, s.id, end);
+        if (o.commission) { const from = db.get("SELECT MIN(day) d FROM appointments WHERE status='done' AND payout=0 AND pro_id=? AND day<=?", s.pro_id, end).d;
+          const p = Number(db.run('INSERT INTO payouts(pro_id,from_day,to_day,n,base_cents,percent,amount_cents,day,method,pay_id,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.pro_id, from, end, o.n, o.base, o.percent, o.commission, today(), method, id, now()).lastInsertRowid);
+          db.run("UPDATE appointments SET payout=? WHERE status='done' AND payout=0 AND pro_id=? AND day<=?", p, s.pro_id, end); }
+        return { id, total: o.total };
+      });
+    }],
+    'DELETE /api/admin/wages/:id': ['admin', c => db.tx(() => {
+      db.run('UPDATE staff_entries SET pay_id=0 WHERE pay_id=?', c.id); db.run('UPDATE appointments SET payout=0 WHERE payout IN(SELECT id FROM payouts WHERE pay_id=?)', c.id); db.run('DELETE FROM payouts WHERE pay_id=?', c.id);
+      return changed(db.run('DELETE FROM staff_pays WHERE id=?', c.id), 'Este pagamento já foi desfeito.');
+    })],
+    'DELETE /api/admin/payouts/:id': ['admin', c => db.tx(() => { if (db.get('SELECT 1 FROM payouts WHERE id=? AND pay_id>0', c.id)) throw new Fail(409, 'Esta comissão foi paga junto com o salário. Desfaça em Funcionários.'); db.run('UPDATE appointments SET payout=0 WHERE payout=?', c.id); return changed(db.run('DELETE FROM payouts WHERE id=?', c.id), 'Este pagamento já foi desfeito.'); })],
     // O dono marca quando o cliente confirma por telefone.
     'POST /api/admin/confirm/:id': ['staff', c => (own(c, db.get('SELECT pro_id p FROM appointments WHERE id=?', c.id)?.p), changed)(db.run("UPDATE appointments SET confirmed=1 WHERE id=? AND status='booked'", c.id), 'Este agendamento não está mais marcado.')],
     'POST /api/appointments/:id/cancel': ['client', c => {
@@ -865,6 +979,20 @@ async function seedManage(db, now = Date.now()) {
       db.run('INSERT INTO appointment_items(appointment_id,service_id,name,minutes,price_cents,points) VALUES(?,?,?,?,?,?)', id, s.id, s.name, s.minutes, s.price_cents, s.points); } }
   db.run("INSERT INTO demo_marks VALUES('gestao')"); return true;
 }
+// Exemplos do Financeiro: contas do mês, uma recepcionista e um vale. Uma única vez.
+async function seedFinance(db, now = Date.now()) {
+  if (db.get("SELECT 1 FROM demo_marks WHERE name='financeiro'")) return false;
+  const today = local(now).day, prev = addDays(today.slice(0, 8) + '01', -1).slice(0, 7);
+  for (const [name, category, cents, dom] of [['Aluguel', 'aluguel', 120000, 5], ['Luz', 'contas', 24000, 10], ['Internet', 'contas', 10000, 15]]) {
+    const b = Number(db.run('INSERT INTO bills(name,category,cents,dom,from_month) VALUES(?,?,?,?,?)', name, category, cents, dom, prev).lastInsertRowid), due = prev + '-' + String(dom).padStart(2, '0');
+    db.run("INSERT INTO expenses(bill_id,month,name,category,cents,due,paid_day,method,created) VALUES(?,?,?,?,?,?,?,'pix',?)", b, prev, name, category, cents, due, due, now);
+  }
+  db.run("INSERT INTO expenses(month,name,category,cents,due,paid_day,method,created) VALUES(?,'Lâminas e pomadas','produtos',18000,?,?,'pix',?)", today.slice(0, 7), today, today, now);
+  db.run("INSERT INTO staff(name,role,salary_cents) VALUES('Lívia Exemplo','Recepcionista',90000)");
+  const p = db.get('SELECT * FROM pros WHERE active=1 ORDER BY id');
+  if (p) { db.run("INSERT INTO staff(pro_id,name,role) SELECT ?,?,'Barbeiro' WHERE NOT EXISTS(SELECT 1 FROM staff WHERE pro_id=?)", p.id, p.name, p.id); db.run("INSERT INTO staff_entries(staff_id,kind,cents,day,method,note,created) SELECT id,'vale',10000,?,'pix','Exemplo',? FROM staff WHERE pro_id=?", today, now, p.id); }
+  db.run("INSERT INTO demo_marks VALUES('financeiro')"); return true;
+}
 
 // Liga as telas ao servidor que roda no aparelho. Nada do que a pessoa digita sai daqui.
 const store = await new Promise((ok, no) => { const r = indexedDB.open('cadeira-livre', 1); r.onupgradeneeded = () => r.result.createObjectStore('banco'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -877,6 +1005,7 @@ async function open() {
   if (!db.get('SELECT 1 FROM users')) { await seedDemo(db); await save(); }
   if (await seedSales(db)) await save();
   if (await seedManage(db)) await save();
+  if (await seedFinance(db)) await save();
   await photos(db).catch(e => console.warn('fotos', e));
   handler = createApp({ db, demo: true });
 }

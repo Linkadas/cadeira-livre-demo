@@ -1,5 +1,5 @@
 // Busca sempre a versão mais nova e guarda uma cópia, para o app abrir também sem internet.
-const NAME = 'demo-f4de55d9c1', FILES = ["./","./index.html","./style.css","./splash.js","./app.js","./ponte.js","./servidor.js","./sql-wasm-browser.js","./sql-wasm-browser.wasm","./manifest.webmanifest","./icon.svg","./icon-192.png","./tile.svg","./fotos.json","./barbeiro-1.jpg"];
+const NAME = 'demo-56db4143ec', FILES = ["./","./index.html","./style.css","./splash.js","./app.js","./ponte.js","./servidor.js","./sql-wasm-browser.js","./sql-wasm-browser.wasm","./manifest.webmanifest","./icon.svg","./icon-192.png","./tile.svg","./fotos.json","./barbeiro-1.jpg"];
 addEventListener('install', e => { skipWaiting(); e.waitUntil(caches.open(NAME).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))); });
 addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n.startsWith('demo-') && n !== NAME).map(n => caches.delete(n)))).then(() => clients.claim())));
 addEventListener('fetch', e => {

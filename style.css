@@ -523,3 +523,9 @@ input::-webkit-date-and-time-value{text-align:left;margin:0}
 .fields{display:grid;gap:14px;margin-top:6px}.picks{margin-top:12px}.v-novo .faces{padding-top:6px}.v-novo .slots{margin-bottom:0}.v-novo .page .chips{margin-top:0}
 .menu .line-item strong{white-space:nowrap}
 @media (min-width:1000px){.v-novo .strip,.v-gestor .strip{max-height:none}}
+
+/* Financeiro */
+.lines.first{margin-top:0}.lines.first>div:first-child{border-top:0;padding-top:0}.lines dt{min-width:0}
+.overdue{color:var(--erro,#a3352c);font-weight:600}.folks{margin-top:18px}.owe{text-align:right;flex:none}.owe .small,.folks .grow .small{display:block}
+.folder .day-head{margin-top:24px}.v-gestor .folder .day-head h1{font-size:1.35rem}
+label.check{display:flex;align-items:center;gap:12px;min-height:44px}label.check input{width:22px;height:22px;flex:none;margin:0}
