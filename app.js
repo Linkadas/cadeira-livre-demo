@@ -62,6 +62,11 @@ const whenList = l => { const n = ORDER.filter(x => l.includes(x)).map(x => WHEN
 const remindBoxes = on => h`<fieldset class="checks"><legend>Avisar antes do horário</legend>${ORDER.map(r => h`<label><input type="checkbox" name="r_${r}" ${new Raw(on.includes(r) ? 'checked' : '')}>${WHEN[r]}</label>`)}</fieldset>`;
 const picked = f => STEPS.filter(s => 'r_' + s in f);
 let soon = [];
+const THEMES = [['auto', 'Igual ao aparelho'], ['light', 'Claro'], ['dark', 'Escuro']], LETTERS = [['normal', 'Normal'], ['grande', 'Grande'], ['maior', 'Muito grande']], letterPref = () => localStorage.getItem('letra') || 'normal';
+const sub = () => location.hash.split('/')[1] || '';
+// Volta para a lista do Perfil sem empilhar telas no histórico.
+let fromList = false, listY = 0;
+const back = () => fromList ? history.back() : location.replace('#conta');
 const views = {
   entrar: () => h`<div class="shell bare welcome"><div class="floor"></div><main><h1>Sua cadeira está esperando.</h1><p class="lead">Escolha o serviço, o profissional e o horário.</p>
     <section><form data-form="login">${field('email', 'E-mail', { type: 'email', autocomplete: 'email' })}${field('password', 'Senha', { type: 'password', autocomplete: 'current-password' })}
@@ -154,24 +159,36 @@ const views = {
   async conta() {
     const client = user.role === 'client', [o, c] = client ? await Promise.all([api('GET', '/overview'), api('GET', '/catalog')]) : [], fav = c?.pros.find(p => p.id === user.fav_pro);
     const row = (ic, t, s) => h`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ic}"/></svg><span class="grow"><h3>${t}</h3><span class="small muted">${s}</span></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>`;
-    const open = (ic, t, s, body) => h`<details><summary>${row(ic, t, s)}</summary><div class="in">${body}</div></details>`, link = (to, ic, t, s) => h`<a href="#${to}">${row(ic, t, s)}</a>`;
-    const form = (name, body, label) => h`<form data-form="${name}">${body}<p class="err" role="alert"></p><button class="btn">${label}</button></form>`, now = (n = 'current') => field(n, 'Senha atual', { type: 'password', autocomplete: 'current-password' });
-    const pick = (id, label, on, l) => h`<label>${label}<select id="${id}">${l.map(([v, n]) => h`<option value="${v}" ${new Raw(on === v ? 'selected' : '')}>${n}</option>`)}</select></label>`, group = (t, body) => h`<section><h2>${t}</h2><div class="menu">${body}</div></section>`;
-    const lock = 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', bell = 'M6 17V11a6 6 0 0112 0v6l2 2H4zM10 21h4';
-    const done = o?.appointments.filter(x => x.status === 'done').length;
+    const link = (to, ic, t, s) => h`<a href="#conta/${to}">${row(ic, t, s)}</a>`, group = (t, body) => h`<section><h2>${t}</h2><div class="menu">${body}</div></section>`;
+    const form = (name, body, label, cls = 'main') => h`<form data-form="${name}">${body}<p class="err" role="alert"></p><button class="btn wide ${cls}">${label}</button></form>`, now = () => field('current', 'Senha atual', { type: 'password', autocomplete: 'current-password' });
+    const choice = (name, title, on, l) => h`<fieldset class="choice"><legend>${title}</legend>${l.map(([v, n]) => h`<label><input type="radio" name="${name}" value="${v}" ${new Raw(String(on) === String(v) ? 'checked' : '')}><span>${n}</span></label>`)}</fieldset>`;
+    const born = user.birthday ? date(user.birthday, { day: 'numeric', month: 'long', year: 'numeric' }) : 'Não informada';
+    // Cada item do Perfil abre em uma tela própria: #conta/nome, #conta/senha...
+    const pages = {
+      nome: () => ['Nome', 'É assim que a barbearia chama você.', form('me', field('name', 'Nome', { value: user.name, minlength: 2, autocomplete: 'name' }), 'Salvar nome')],
+      celular: () => ['Celular', 'Para a barbearia falar com você sobre o horário.', form('me', field('phone', 'Celular com DDD', { type: 'tel', value: user.phone, autocomplete: 'tel' }), 'Salvar celular')],
+      nascimento: client && (() => ['Data de nascimento', 'Você pode deixar em branco.', form('me', field('birthday', 'Data de nascimento', { type: 'date', value: user.birthday, max: cfg.today, required: null }), 'Salvar data')]),
+      email: () => ['E-mail', 'Você usa este e-mail para entrar no app.', form('email', [field('email', 'Novo e-mail', { type: 'email', value: user.email, autocomplete: 'email' }), now()], 'Trocar e-mail')],
+      favorito: client && (() => ['Profissional favorito', 'Já vem escolhido quando você agenda.', form('fav', choice('fav_pro', 'Profissional', fav ? fav.id : 0, [[0, 'Sem preferência'], ...c.pros.map(p => [p.id, p.name])]), 'Salvar favorito')]),
+      observacoes: client && (() => ['Observações', 'A barbearia vê isto junto do seu horário.', form('note', h`<label>Como você gosta do corte, alergias<textarea name="note" rows="6" maxlength="300">${user.note}</textarea></label>`, 'Salvar observações')]),
+      gastos: client && (() => ['Gastos', 'Quanto você gastou em cada mês.', o.spending.length ? h`<div class="card"><ul class="list">${o.spending.map(s => h`<li><div class="grow"><h3>${cap(date(s.month + '-01', { month: 'long', year: 'numeric' }))}</h3><p class="small muted">Atendimentos ${money(s.visits)}${s.plans ? ', planos ' + money(s.plans) : ''}</p></div><strong class="num">${money(s.visits + s.plans)}</strong></li>`)}</ul></div>` : h`<p class="muted">Seus gastos aparecem depois do primeiro atendimento.</p>`]),
+      lembretes: client && (() => ['Lembretes', 'Esta é a sua escolha padrão. Ao agendar, você pode mudar só naquele horário.', h`${form('reminders', remindBoxes(user.reminders), 'Salvar lembretes')}
+        <p class="small muted">Os avisos aparecem enquanto o app estiver aberto.</p>${canNotify() ? Notification.permission === 'granted' ? h`<p class="seal yes">Notificações ligadas neste aparelho</p>` : Notification.permission === 'denied' ? h`<p class="muted">As notificações estão bloqueadas nas configurações do navegador.</p>` : btn('allow', 'Ligar notificações', 'line wide') : h`<p class="small muted">Neste endereço, o navegador não permite notificações com a tela bloqueada. Toque em Pôr na agenda depois de marcar: o calendário do celular avisa no lugar do app.</p>`}`]),
+      tema: () => ['Tema', 'A mudança vale na hora, só neste aparelho.', choice('tema', 'Tema', themePref(), THEMES)],
+      letra: () => ['Tamanho da letra', 'A mudança vale na hora, só neste aparelho.', choice('letra', 'Tamanho da letra', letterPref(), LETTERS)],
+      senha: () => ['Senha', 'Use 8 caracteres ou mais.', form('password', [now(), field('password', 'Nova senha', { type: 'password', minlength: 8, autocomplete: 'new-password' })], 'Trocar senha')],
+      aparelhos: () => ['Outros aparelhos', 'Use se você entrou em um celular ou computador que não é seu.', btn('others', 'Sair dos outros aparelhos', 'main wide')],
+      excluir: client && (() => ['Excluir conta', 'Seus horários marcados são cancelados e você perde pontos e planos. Isso não pode ser desfeito.', form('erase', now(), 'Excluir minha conta', 'soft danger')]),
+    };
+    const page = Object.hasOwn(pages, sub()) && pages[sub()] && pages[sub()]();
+    if (page) return shell('conta', h`<div class="page"><button type="button" class="round" data-act="back" aria-label="Voltar para o Perfil"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><h1>${page[0]}</h1><p class="lead">${page[1]}</p>${page[2]}</div>`);
+    const person = 'M12 12a4 4 0 100-8 4 4 0 000 8zM5 20a7 7 0 0114 0', done = o?.appointments.filter(x => x.status === 'done').length;
     return shell('conta', h`<div class="me">${user.photo ? h`<img class="ava" alt="" data-api="/api/me/photo?v=${user.photo}">` : h`<span class="ava" aria-hidden="true">${user.name[0]}</span>`}<div class="grow"><h1>${user.name}</h1><p class="muted">${user.email}</p><div class="row">${photoBtns('me', user.id, user.photo)}</div></div></div>
       ${client && h`<div class="nums"><div><strong class="num">${done}</strong><span class="small muted">${done === 1 ? 'visita' : 'visitas'}</span></div><a href="#clube"><strong class="num">${o.points}</strong><span class="small muted">pontos</span></a><div><strong class="num">${o.appointments.filter(x => x.upcoming).length}</strong><span class="small muted">por vir</span></div></div>`}
-      ${group('Seus dados', [open(icon.conta, 'Dados pessoais', user.phone, form('me', [field('name', 'Nome', { value: user.name, minlength: 2, autocomplete: 'name' }), field('phone', 'Celular com DDD', { type: 'tel', value: user.phone, autocomplete: 'tel' }), client && field('birthday', 'Data de nascimento (opcional)', { type: 'date', value: user.birthday, max: cfg.today, required: null })], 'Salvar dados')),
-        open('M4 6h16v12H4zM4 7l8 6 8-6', 'E-mail', 'Usado para entrar no app', form('email', [field('email', 'Novo e-mail', { type: 'email', value: user.email, autocomplete: 'email' }), now()], 'Trocar e-mail'))])}
-      ${client && group('No atendimento', [open('M12 3l2.700 5.600 6.300.900-4.500 4.300 1 6.200-5.500-2.900L6.500 20l1-6.200L3 9.500l6.300-.900z', 'Profissional favorito', fav ? fav.name : 'Sem preferência', form('fav', h`<label>Já vem escolhido quando você agenda<select name="fav_pro"><option value="0">Sem preferência</option>${c.pros.map(p => h`<option value="${p.id}" ${new Raw(p.id === user.fav_pro ? 'selected' : '')}>${p.name}</option>`)}</select></label>`, 'Salvar favorito')),
-        open('M5 4h14v16H5zM8 9h8M8 13h8M8 17h5', 'Observações para o barbeiro', user.note || 'Como você gosta do corte, alergias', form('note', h`<label>A barbearia vê isto junto do seu horário<textarea name="note" rows="4" maxlength="300">${user.note}</textarea></label>`, 'Salvar observações')),
-        open('M5 20V10M12 20V4M19 20v-7', 'Gastos', 'Quanto você gastou em cada mês', o.spending.length ? h`<ul class="list">${o.spending.map(s => h`<li><div class="grow"><h3>${cap(date(s.month + '-01', { month: 'long', year: 'numeric' }))}</h3><p class="small muted">Atendimentos ${money(s.visits)}${s.plans ? ', planos ' + money(s.plans) : ''}</p></div><strong class="num">${money(s.visits + s.plans)}</strong></li>`)}</ul>` : h`<p class="muted">Seus gastos aparecem depois do primeiro atendimento.</p>`)])}
-      ${group('Preferências', [client && open(bell, 'Lembretes', whenList(user.reminders) || 'Desligados', h`${form('reminders', remindBoxes(user.reminders), 'Salvar lembretes')}
-          <p class="small muted">Esta é a sua escolha padrão. Ao agendar, você pode mudar só naquele horário. Os avisos aparecem enquanto o app estiver aberto.</p>${canNotify() ? Notification.permission === 'granted' ? h`<p class="seal yes">Notificações ligadas neste aparelho</p>` : Notification.permission === 'denied' ? h`<p class="muted">As notificações estão bloqueadas nas configurações do navegador.</p>` : btn('allow', 'Ligar notificações', 'line') : h`<p class="small muted">Neste endereço, o navegador não permite notificações com a tela bloqueada. Toque em Pôr na agenda depois de marcar: o calendário do celular avisa no lugar do app.</p>`}`),
-        open('M20 14A8 8 0 1110 4a6.500 6.500 0 0010 10z', 'Aparência', 'Tema e tamanho da letra', [pick('tema', 'Tema', themePref(), [['auto', 'Igual ao aparelho'], ['light', 'Claro'], ['dark', 'Escuro']]), pick('letra', 'Tamanho da letra', localStorage.getItem('letra') || 'normal', [['normal', 'Normal'], ['grande', 'Grande'], ['maior', 'Muito grande']])])])}
-      ${group('Segurança', [open(lock, 'Senha', 'Troque quando quiser', form('password', [now(), field('password', 'Nova senha com 8 caracteres ou mais', { type: 'password', minlength: 8, autocomplete: 'new-password' })], 'Trocar senha')),
-        open('M4 5h16v11H4zM9 20h6M12 16v4', 'Outros aparelhos', 'Sair da conta em todos, menos neste', h`<p>Use se você entrou em um celular ou computador que não é seu.</p>${btn('others', 'Sair dos outros aparelhos', 'line')}`),
-        client && open('M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13', 'Excluir conta', 'Apaga seus dados pessoais', h`<p>Seus horários marcados são cancelados e você perde pontos e planos. Isso não pode ser desfeito.</p>${form('erase', now(), 'Excluir minha conta')}`)])}
+      ${group('Dados pessoais', [link('nome', person, 'Nome', user.name), link('celular', 'M8 3h8v18H8zM11 18h2', 'Celular', user.phone || 'Não informado'), client && link('nascimento', 'M5 6h14v14H5zM5 10h14M9 3v4M15 3v4', 'Data de nascimento', born), link('email', 'M4 6h16v12H4zM4 7l8 6 8-6', 'E-mail', user.email)])}
+      ${client && group('No atendimento', [link('favorito', 'M12 3l2.700 5.600 6.300.900-4.500 4.300 1 6.200-5.500-2.900L6.500 20l1-6.200L3 9.500l6.300-.900z', 'Profissional favorito', fav ? fav.name : 'Sem preferência'), link('observacoes', 'M5 4h14v16H5zM8 9h8M8 13h8M8 17h5', 'Observações para o barbeiro', user.note || 'Como você gosta do corte, alergias'), link('gastos', 'M5 20V10M12 20V4M19 20v-7', 'Gastos', 'Quanto você gastou em cada mês')])}
+      ${group('Preferências', [client && link('lembretes', 'M6 17V11a6 6 0 0112 0v6l2 2H4zM10 21h4', 'Lembretes', whenList(user.reminders) || 'Desligados'), link('tema', 'M20 14A8 8 0 1110 4a6.500 6.500 0 0010 10z', 'Tema', THEMES.find(t => t[0] === themePref())?.[1]), link('letra', 'M4 19l5-13 5 13M6 15h6M16 19v-7M13.500 12h5', 'Tamanho da letra', LETTERS.find(t => t[0] === letterPref())?.[1])])}
+      ${group('Segurança', [link('senha', 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', 'Senha', 'Troque quando quiser'), link('aparelhos', 'M4 5h16v11H4zM9 20h6M12 16v4', 'Outros aparelhos', 'Sair da conta em todos, menos neste'), client && link('excluir', 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13', 'Excluir conta', 'Apaga seus dados pessoais')])}
       <section>${btn('logout', 'Sair da conta', 'soft danger wide')}</section>`);
   },
 
@@ -239,6 +256,7 @@ const photoBtns = (kind, id, has) => [btn('photo', has ? 'Trocar foto' : 'Pôr f
 const checks = (title, prefix, all, on) => h`<fieldset class="checks"><legend>${title}</legend>${Object.entries(all).map(([k, n]) => h`<label><input type="checkbox" name="${prefix}${k}" ${new Raw(on.includes(k) ? 'checked' : '')}>${n}</label>`)}</fieldset>`;
 const go = async (fn, msg) => { await fn(); if (msg) toast(msg); await render(); };
 const acts = {
+  back,
   item: e => { const { kind } = e, shop = kind === 'shop', pro = kind === 'pros', block = kind === 'blocks', x = shop ? setup.shop : setup[kind].find(i => i.id === +e.id), name = block ? `${x.pro}, ${shortDay(x.day)}` : x.name || 'Sua barbearia', pic = shop ? x.cover : x.photo, photo = { kind: shop ? 'cover' : 'pro', id: e.id };
     const sub = pro ? proSub(x) : shop ? x.address : block ? `${hm(x.start_min)} a ${hm(x.end_min)}${x.reason ? ', ' + x.reason : ''}` : kind === 'services' ? `${x.minutes} min, ${money(x.price_cents)}, ${x.points} pontos` : kind === 'rewards' ? x.cost + ' pontos' : money(x.price_cents);
     modal(h`<div class="sheet"><div class="sheet-top">${pro && ava(x)}<div class="grow"><h2>${name}</h2><p class="muted">${sub}</p></div></div><div class="opts">
@@ -315,7 +333,7 @@ const submits = {
 
 const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 function filter() { const q = fold(search.trim()), rows = [...document.querySelectorAll('[data-nome]')]; for (const r of rows) r.hidden = !r.dataset.nome.includes(q); const n = $('#nada'); if (n) n.hidden = rows.some(r => !r.hidden); }
-document.addEventListener('input', e => { if (e.target.id === 'busca') { search = e.target.value; filter(); } if (e.target.id === 'tema') { localStorage.setItem('tema', e.target.value); applyTheme(); } if (e.target.id === 'letra') { localStorage.setItem('letra', e.target.value); applySize(); } });
+document.addEventListener('input', e => { if (e.target.id === 'busca') { search = e.target.value; filter(); } if (e.target.name === 'tema') { localStorage.setItem('tema', e.target.value); applyTheme(); } if (e.target.name === 'letra') { localStorage.setItem('letra', e.target.value); applySize(); } });
 const applySize = () => { document.documentElement.dataset.letra = localStorage.getItem('letra') || 'normal'; }; applySize();
 // Movimento: o destaque do menu desliza até a aba tocada e o item escolhido dá um leve salto.
 const calm = matchMedia('(prefers-reduced-motion:reduce)'), SPRING = 'cubic-bezier(.3,1.45,.5,1)';
@@ -335,14 +353,15 @@ document.addEventListener('touchstart', () => {}, { passive: true }); // o Safar
 addEventListener('resize', () => { spot = null; glide(); });
 let seq = 0, shown;
 async function render() {
-  const n = ++seq, want = location.hash.slice(1), tabs = user ? [...TABS[user.role].map(t => t[0]), ...(user.role === 'client' ? ['casa'] : [])] : ['entrar', 'cadastro'], tab = tabs.includes(want) ? want : tabs[0];
+  const n = ++seq, want = location.hash.slice(1).split('/')[0], tabs = user ? [...TABS[user.role].map(t => t[0]), ...(user.role === 'client' ? ['casa'] : [])] : ['entrar', 'cadastro'], tab = tabs.includes(want) ? want : tabs[0], key = tab === 'conta' && sub() ? 'conta/' + sub() : tab;
   let out; try { out = await views[tab](); } catch (e) { if (!user && tab !== 'entrar') return; out = h`<div class="shell bare"><main><h1>Não foi possível abrir</h1><p class="lead">${e.message}</p><div class="actions">${btn('retry', 'Tentar de novo', 'main')}</div></main></div>`; }
   if (n !== seq) return;
-  const scroll = $('#days')?.scrollLeft, ae = document.activeElement?.dataset, same = shown === tab;
+  const scroll = $('#days')?.scrollLeft, ae = document.activeElement?.dataset, same = shown === key, wasPage = shown?.startsWith('conta/'), page = key !== tab;
+  if (page && !same && !wasPage) { fromList = shown === 'conta'; listY = fromList ? scrollY : 0; }
   $('#app').innerHTML = out; filter();
   if (same) { if (scroll && $('#days')) $('#days').scrollLeft = scroll; if (ae?.act) [...document.querySelectorAll(`[data-act="${ae.act}"]`)].find(b => b.dataset.v === ae.v && b.dataset.id === ae.id)?.focus({ preventScroll: true }); if (tapped && Date.now() - tapped.t < 1500) { const { act, v, id } = tapped; tapped = null; pop([...document.querySelectorAll(`#app [data-act="${act}"]`)].find(b => b.dataset.v === v && b.dataset.id === id)); } }
-  else { scrollTo(0, 0); $('main')?.classList.add('enter'); }
-  shown = tab; glide();
+  else { scrollTo(0, wasPage && key === 'conta' ? listY : 0); $('main')?.classList.add(page ? 'push' : wasPage && key === 'conta' ? 'pull' : 'enter'); }
+  shown = key; glide();
 }
 let tapped;
 acts.retry = () => render();
@@ -354,7 +373,7 @@ document.addEventListener('click', async ev => {
 });
 document.addEventListener('submit', async ev => {
   ev.preventDefault(); const f = ev.target, b = $('button:not([type=button])', f), err = $('.err', f); err.textContent = ''; b.disabled = true;
-  try { await submits[f.dataset.form](Object.fromEntries(new FormData(f)), f.dataset); } catch (e) { err.textContent = e.message; } finally { b.disabled = false; }
+  try { await submits[f.dataset.form](Object.fromEntries(new FormData(f)), f.dataset); if (['me', 'note', 'fav', 'reminders', 'email', 'password'].includes(f.dataset.form) && sub()) back(); } catch (e) { err.textContent = e.message; } finally { b.disabled = false; }
 });
 addEventListener('hashchange', render);
 document.addEventListener('visibilitychange', async () => { if (!document.hidden && cfg) try { cfg = await api('GET', '/config'); } catch {} });
@@ -362,7 +381,7 @@ function watchChanges() {
   let version; const es = new EventSource('/api/live');
   es.addEventListener('code', e => { if (version && version !== e.data) location.reload(); version = e.data; });
   // Não redesenha enquanto a pessoa digita ou está com uma janela aberta.
-  es.addEventListener('data', () => { sync(); if (user && !$('#dlg').open && !$('details[open]') && !document.activeElement?.matches('input,select')) render(); });
+  es.addEventListener('data', () => { sync(); if (user && !$('#dlg').open && !sub() && !document.activeElement?.matches('input,select,textarea')) render(); });
 }
 // Lembretes: cada marca avisa uma vez por agendamento, em cada aparelho.
 const markPast = a => localStorage.setItem('aviso:' + a.id, a.reminders.filter(s => minsTo(a.at) <= s).sort((x, y) => x - y)[0] ?? 9999);
