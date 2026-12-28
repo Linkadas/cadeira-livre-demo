@@ -1,0 +1,362 @@
+const $ = (s, el = document) => el.querySelector(s);
+class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
+const esc = v => v instanceof Raw ? v.s : Array.isArray(v) ? v.map(esc).join('') : v == null || v === false ? '' :
+  String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const h = (t, ...v) => new Raw(t.reduce((a, s, i) => a + esc(v[i - 1]) + s));
+const money = c => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const hm = m => String(m / 60 | 0).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+const mins = s => { const [a, b] = s.split(':').map(Number); return a * 60 + b; };
+const date = (d, o) => new Date(d + 'T12:00:00Z').toLocaleDateString('pt-BR', { timeZone: 'UTC', ...o });
+const longDay = d => d === cfg.today ? 'Hoje' : d === plus(cfg.today, 1) ? 'Amanhã' : cap(date(d, { weekday: 'long', day: 'numeric', month: 'long' }));
+const shortDay = d => date(d, { day: '2-digit', month: '2-digit', year: 'numeric' });
+const cap = s => s[0].toUpperCase() + s.slice(1);
+const plus = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const names = a => { const m = new Map(); for (const i of a.items) m.set(i.name, (m.get(i.name) || 0) + 1); return [...m].map(([n, q]) => q > 1 ? `${n} (${q}x)` : n).join(' e '); };
+const themeMq = matchMedia('(prefers-color-scheme: dark)');
+const themePref = () => localStorage.getItem('tema') || 'auto';
+const applyTheme = () => { const p = themePref(), dark = p === 'dark' || (p === 'auto' && themeMq.matches); document.documentElement.dataset.tema = dark ? 'dark' : 'light'; $('meta[name=theme-color]').content = dark ? '#101211' : '#f3f4f3'; };
+applyTheme(); themeMq.addEventListener('change', applyTheme);
+const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+
+let search = '', upcoming = 0;
+const blank = pro => ({ step: 1, services: [], pro: pro ?? null, day: null, start: null, part: null, remind: null });
+let cfg, user, draft = blank(), agendaDay;
+
+async function api(method, path, body) {
+  let r; try { r = await fetch('/api' + path, { method, headers: body || method !== 'GET' ? { 'Content-Type': 'application/json' } : {}, body: method === 'GET' ? undefined : JSON.stringify(body || {}) }); }
+  catch { throw new Error('Sem conexão com a barbearia. Confira a internet.'); }
+  const d = await r.json();
+  if (r.status === 401 && user) { user = null; render(); }
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+let timer; function toast(m) { const t = $('#toast'); t.textContent = m; t.className = 'on'; clearTimeout(timer); timer = setTimeout(() => t.className = '', 3800); }
+
+const icon = { horarios: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2', inicio: 'M4 11l8-7 8 7v9H4zM10 20v-6h4v6', agendar: 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5', clube: 'M12 4l2.5 5 5.5.8-4 3.900 1 5.500-5-2.700-5 2.700 1-5.500-4-3.900 5.500-.800z', conta: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c1-5 4-6 8-6s7 1 8 6',
+  agenda: 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5', balcao: 'M3 10h18v10H3zM6 10V5h12v5M8 15h8', ajustes: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6' };
+const TABS = { client: [['inicio', 'Início'], ['agendar', 'Agendar'], ['horarios', 'Horários'], ['clube', 'Clube'], ['conta', 'Perfil']], admin: [['agenda', 'Agenda'], ['balcao', 'Balcão'], ['ajustes', 'Ajustes'], ['conta', 'Perfil']] };
+const shell = (tab, body, view = tab) => h`<div class="shell v-${view} ${user.role === 'admin' ? 'owner' : ''}"><div class="floor"></div><main>${body}</main></div>
+<nav aria-label="Principal"><p class="brand">Cadeira Livre</p><div>${TABS[user.role].map(([k, n]) => h`<a href="#${k}" ${new Raw(k === tab ? 'aria-current="page"' : '')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon[k]}"/></svg>${n}${k === 'horarios' && upcoming > 0 && h`<span class="badge" aria-label="${plural(upcoming, 'marcado', 'marcados')}">${upcoming}</span>`}</a>`)}</div></nav>`;
+const btn = (act, label, cls = '', data = {}) => h`<button type="button" class="btn ${cls}" data-act="${act}" ${Object.entries(data).map(([k, v]) => h`data-${k}="${v}" `)}>${label}</button>`;
+const AMEN = { wifi: 'Wi-Fi', ar: 'Ar-condicionado', cafe: 'Café', estacionamento: 'Estacionamento', acessivel: 'Acesso para cadeira de rodas', criancas: 'Espaço para crianças' };
+const glyph = n => { const t = fold(n);
+  return /barba|bigode/.test(t) ? 'M6 9c0 7 2 11 6 11s6-4 6-11M6 9c2 2 4 2 6 1 2 1 4 1 6-1M9.500 14.500h5' : /sobranc/.test(t) ? 'M4 9c4-4 11-4 16-1M5 15c4-4 10-4 14 0-4 3-10 3-14 0zM12 14.500v.01'
+    : /corte|cabelo/.test(t) ? 'M6.500 8.500a2.500 2.500 0 100-5 2.500 2.500 0 000 5zM6.500 20.500a2.500 2.500 0 100-5 2.500 2.500 0 000 5zM8.500 7.500L20 18M8.500 16.500L20 6' : 'M4 6h16v4H4zM6 10v8M10 10v8M14 10v8M18 10v8'; };
+const PAY = { pix: 'Pix', dinheiro: 'Dinheiro', credito: 'Cartão de crédito', debito: 'Cartão de débito' };
+const ava = p => p.photo ? h`<img class="ava" alt="" data-api="/api/photo/pro/${p.id}?v=${p.photo}">` : h`<span class="ava" aria-hidden="true">${p.name[0]}</span>`;
+function openNow(c) {
+  const w = new Date(c.now.day + 'T12:00:00Z').getUTCDay(), t = c.week.find(x => x.weekday === w);
+  if (t && c.now.min < t.end) return c.now.min >= t.start ? { on: true, text: 'Aberto até ' + hm(t.end) } : { text: 'Abre hoje às ' + hm(t.start) };
+  for (let i = 1; i <= 7; i++) { const n = c.week.find(x => x.weekday === (w + i) % 7); if (n) return { text: `Abre ${i === 1 ? 'amanhã' : date(plus(c.now.day, i), { weekday: 'long' })} às ${hm(n.start)}` }; }
+  return { text: 'Sem horário de atendimento' };
+}
+const field = (name, label, o = {}) => h`<label>${label}<input name="${name}" ${Object.entries({ type: 'text', required: '', ...o }).filter(e => e[1] !== null).map(([k, v]) => h`${k}="${v}" `)}></label>`;
+
+// Tempo que falta e confirmação de presença
+const left = m => m <= 0 ? 'É agora' : m < 60 ? `Falta${m === 1 ? '' : 'm'} ${m} min` : m < 1440 ? `Faltam ${Math.floor(m / 60)} h${m % 60 ? ' ' + m % 60 + ' min' : ''}` : `Falta${m < 2880 ? '' : 'm'} ${plural(Math.floor(m / 1440), 'dia', 'dias')}`;
+const minsTo = t => Math.ceil((t - Date.now()) / 6e4 - .01);
+const until = a => h`<span class="until num" data-until="${Date.now() + a.starts_in * 6e4}">${left(a.starts_in)}</span>`;
+const presence = (a, wait = 'Aguardando sua confirmação') => h`<span class="seal ${a.confirmed ? 'yes' : ''}">${a.confirmed ? 'Presença confirmada' : wait}</span>`;
+const STEPS = [10, 15, 30, 60, 120, 180, 1440, 2880], WHEN = { 2880: '2 dias', 1440: '1 dia', 180: '3 horas', 120: '2 horas', 60: '1 hora', 30: '30 min', 15: '15 min', 10: '10 min' }, ORDER = [...STEPS].reverse();
+const whenList = l => { const n = ORDER.filter(x => l.includes(x)).map(x => WHEN[x]); return n.length ? (n.length > 1 ? n.slice(0, -1).join(', ') + ' e ' + n.at(-1) : n[0]) + ' antes' : ''; };
+const remindBoxes = on => h`<fieldset class="checks"><legend>Avisar antes do horário</legend>${ORDER.map(r => h`<label><input type="checkbox" name="r_${r}" ${new Raw(on.includes(r) ? 'checked' : '')}>${WHEN[r]}</label>`)}</fieldset>`;
+const picked = f => STEPS.filter(s => 'r_' + s in f);
+let soon = [];
+const views = {
+  entrar: () => h`<div class="shell bare welcome"><div class="floor"></div><main><h1>Sua cadeira está esperando.</h1><p class="lead">Escolha o serviço, o profissional e o horário.</p>
+    <section><form data-form="login">${field('email', 'E-mail', { type: 'email', autocomplete: 'email' })}${field('password', 'Senha', { type: 'password', autocomplete: 'current-password' })}
+    <p class="err" role="alert"></p><button class="btn main wide">Entrar</button></form><a class="btn plain" href="#cadastro">Criar conta</a></section>
+    ${cfg.demo && h`<section class="panel"><h2>Demonstração</h2><p class="small muted">Tudo fica só neste aparelho. Entre como cliente para agendar e como dono para ver a agenda. Não use dados nem senhas reais.</p><div class="row actions">${btn('demo', 'Entrar como cliente', 'line', { role: 'client' })}${btn('demo', 'Entrar como dono', 'line', { role: 'admin' })}</div></section>`}</main></div>`,
+  cadastro: () => h`<div class="shell bare"><div class="floor"></div><main><h1>Criar conta</h1><section><form data-form="signup">${field('name', 'Nome', { autocomplete: 'name', minlength: 2 })}${field('phone', 'Celular com DDD', { type: 'tel', autocomplete: 'tel' })}
+    ${field('email', 'E-mail', { type: 'email', autocomplete: 'email' })}${field('password', 'Senha com 8 caracteres ou mais', { type: 'password', minlength: 8, autocomplete: 'new-password' })}<p class="err" role="alert"></p><button class="btn main wide">Criar conta</button></form><a class="btn plain" href="#entrar">Já tenho conta</a></section></main></div>`,
+
+  async inicio() {
+    const [o, c] = await Promise.all([api('GET', '/overview'), api('GET', '/catalog')]), shop = c.shop, up = o.appointments.filter(a => a.upcoming).reverse(), [next, ...rest] = up, last = o.appointments.find(a => a.status === 'done'); upcoming = up.length;
+    return shell('inicio', h`<div class="hello"><p class="muted">${cap(date(cfg.today, { weekday: 'long', day: 'numeric', month: 'long' }))}</p><h1>Oi, ${user.name.split(' ')[0]}</h1></div><div class="ticket">${next ? h`<p class="when">${longDay(next.day)}</p><p class="time num">${hm(next.start_min)}</p><p>${names(next)} com ${next.pro}</p>
+      <div class="facts">${presence(next)}${until(next)}</div>${!next.confirmed && h`<div class="actions">${btn('confirm', 'Confirmar presença', 'main wide', { id: next.id })}</div>`}
+      <div class="row actions"><a class="btn line" href="/api/appointments/${next.id}/ics" download>Pôr na agenda</a>${btn('cancel', 'Cancelar', 'soft danger', { id: next.id })}</div>`
+      : h`<h2>Vamos marcar?</h2><p class="muted">Você não tem horário marcado.</p>`}<div class="actions"><a class="btn ${next ? 'plain' : 'main wide'}" href="#agendar">${next ? 'Marcar outro horário' : 'Escolher horário'}</a></div></div>
+      <div class="duo"><a href="#clube"><span class="muted small">Seus pontos</span><strong class="big num">${o.points}</strong><span class="go">Ver prêmios</span></a>${last && h`<button type="button" data-act="again" data-names="${last.items.map(i => i.name).join('|')}"><span class="muted small">Visita de ${date(last.day, { day: '2-digit', month: '2-digit' })}</span><strong>${names(last)}</strong><span class="go">Repetir</span></button>`}</div>
+      ${rest.length > 0 && h`<section><h2>Depois disso</h2><ul class="list">${rest.map(a => h`<li><div class="grow"><h3>${longDay(a.day)}, ${hm(a.start_min)}</h3><p class="muted">${names(a)} com ${a.pro}</p></div>${btn('cancel', 'Cancelar', 'plain danger', { id: a.id })}</li>`)}</ul></section>`}
+      <a class="place" href="#casa"><span class="thumb">${shop.cover && h`<img alt="" data-api="/api/photo/cover/1?v=${shop.cover}">`}${!shop.cover && (shop.name || 'B')[0]}</span><span class="grow"><h3>${shop.name || 'A barbearia'}</h3><span class="small state ${openNow(c).on ? 'on' : ''}">${openNow(c).text}</span><span class="small muted">Equipe, horários e produtos</span></span></a>`);
+  },
+
+  async casa() {
+    const c = await api('GET', '/catalog'), s = c.shop, st = openNow(c), today = new Date(c.now.day + 'T12:00:00Z').getUTCDay();
+    const wa = s.whatsapp && (s.whatsapp.length <= 11 ? '55' : '') + s.whatsapp, ext = (url, t) => h`<a class="btn line" target="_blank" rel="noopener noreferrer" href="${url}">${t}</a>`;
+    return shell('inicio', h`${s.cover && h`<div class="cover"><img alt="" data-api="/api/photo/cover/1?v=${s.cover}"></div>`}<h1>${s.name || 'A barbearia'}</h1><p class="state ${st.on ? 'on' : ''}">${st.text}</p>${s.about && h`<p class="lead">${s.about}</p>`}
+      <div class="row actions">${s.address && ext('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(s.address), 'Como chegar')}${wa && ext('https://wa.me/' + wa, 'WhatsApp')}${s.instagram && ext('https://www.instagram.com/' + s.instagram + '/', 'Instagram')}${s.phone && h`<a class="btn line" href="tel:${s.phone.replace(/[^\d+]/g, '')}">Ligar</a>`}</div>${s.address && h`<p class="muted actions">${s.address}</p>`}
+      <section><h2>Equipe</h2><div class="team">${c.pros.map(p => h`<div>${ava(p)}<h3>${p.name}</h3><p class="small muted">${c.services.filter(x => x.pros.includes(p.id)).map(x => x.name).join(', ')}</p>${btn('withPro', 'Agendar', '', { id: p.id })}</div>`)}</div></section>
+      <section><h2>Semana</h2><dl class="week">${[1, 2, 3, 4, 5, 6, 0].map(w => { const d = c.week.find(x => x.weekday === w); return h`<div class="${w === today ? 'now' : ''}"><dt>${cap(date(plus('2027-02-28', w), { weekday: 'long' }))}</dt><dd class="num">${d ? hm(d.start) + ' a ' + hm(d.end) : 'Fechado'}</dd></div>`; })}</dl></section>
+      ${s.amenities.length > 0 && h`<section><h2>No local</h2><ul class="tags">${s.amenities.map(k => h`<li>${AMEN[k]}</li>`)}</ul></section>`}${s.payments.length > 0 && h`<section><h2>Como pagar</h2><ul class="tags">${s.payments.map(k => h`<li>${PAY[k]}</li>`)}</ul></section>`}
+      ${c.products.length > 0 && h`<section><h2>Produtos no balcão</h2><ul class="list">${c.products.map(p => h`<li><h3 class="grow">${p.name}</h3><span class="num">${money(p.price_cents)}</span></li>`)}</ul></section>`}`, 'casa');
+  },
+
+  async agendar() {
+    const c = await api('GET', '/catalog'), d = draft;
+    d.services = d.services.filter(id => c.services.some(s => s.id === id)); d.day ??= cfg.today; if (!d.services.length) d.step = 1;
+    const sel = d.services.map(id => c.services.find(s => s.id === id)), qty = id => d.services.filter(x => x === id).length;
+    const total = sel.reduce((n, s) => n + s.price_cents, 0), dur = sel.reduce((n, s) => n + s.minutes, 0), what = names({ items: sel });
+    const pros = c.pros.filter(p => sel.every(s => s.pros.includes(p.id))); if (!pros.some(p => p.id === d.pro)) d.pro = (pros.find(p => p.id === user.fav_pro) || pros[0])?.id ?? null;
+    const slots = d.step > 1 && d.pro ? (await api('GET', `/slots?services=${d.services}&pro=${d.pro}&day=${d.day}`)).slots : [];
+    if (d.step > 1 && !slots.includes(d.start)) { d.start = null; d.step = 2; }
+    const steps = ['Serviço', 'Horário', 'Confirmar'], pro = c.pros.find(p => p.id === d.pro);
+    const head = t => h`<ol class="steps" aria-label="Etapas">${steps.map((n, k) => h`<li class="${k + 1 <= d.step ? 'on' : ''}" ${new Raw(k + 1 === d.step ? 'aria-current="step"' : '')}><button type="button" data-act="step" data-v="${k + 1}" ${new Raw(k + 1 < d.step ? '' : 'disabled')}>${n}</button></li>`)}</ol><h1>${t}</h1>`;
+    const bar = (info, sub, act, label, ok, v) => h`<div class="bar ${ok ? 'ready' : ''}">${d.step > 1 && pro && ava(pro)}<div class="grow"><strong class="num">${info}</strong><span class="small muted">${sub}</span></div><button type="button" class="btn main" data-act="${act}" data-v="${v}" ${new Raw(ok ? '' : 'disabled')}>${label}</button></div>`;
+
+    if (d.step === 1) return shell('agendar', h`${head('O que vamos fazer?')}<input type="search" id="busca" value="${search}" placeholder="Buscar serviço" aria-label="Buscar serviço">
+      <div class="services">${c.services.map(s => { const n = qty(s.id); return h`<div class="service ${n ? 'on' : ''}" data-nome="${fold(s.name)}"><button type="button" class="tap" data-act="service" data-v="${s.id}" aria-pressed="${n > 0}"><span class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${glyph(s.name)}"/></svg></span><span class="grow"><h3>${s.name}</h3><span class="small muted">${s.minutes} min</span></span><span class="price num">${money(s.price_cents)}</span></button>
+        ${n > 0 && h`<div class="qty"><span>Pessoas</span><button type="button" data-act="less" data-v="${s.id}" aria-label="Uma pessoa a menos">−</button><strong class="num">${n}</strong><button type="button" data-act="more" data-v="${s.id}" aria-label="Uma pessoa a mais" ${new Raw(d.services.length >= 8 ? 'disabled' : '')}>+</button></div>`}</div>`; })}</div><p class="muted" id="nada" hidden>Nenhum serviço com esse nome.</p>
+      ${sel.length > 0 && bar(money(total), what + ', ' + dur + ' min', 'step', 'Escolher horário', true, 2)}`);
+
+    if (d.step === 2) {
+      const parts = [['Manhã', s => s < 720], ['Tarde', s => s >= 720 && s < 1080], ['Noite', s => s >= 1080]].map(([n, f]) => [n, slots.filter(f)]);
+      if (!parts.find(p => p[0] === d.part)?.[1].length) d.part = parts.find(p => p[1].length)?.[0];
+      return shell('agendar', h`${head('Quando fica bom?')}${!pros.length ? h`<p class="lead">Nenhum profissional faz todos esses serviços juntos. Marque em horários separados.</p>` : h`
+        <div class="faces" role="group" aria-label="Profissional">${pros.map(p => h`<button type="button" class="face" data-act="pro" data-v="${p.id}" aria-pressed="${String(p.id === d.pro)}">${ava(p)}<span>${p.name}</span></button>`)}</div>
+        <div class="card"><div class="row between"><h2>${cap(date(d.day, { month: 'long', year: 'numeric' }))}</h2><span class="small muted">${longDay(d.day).split(',')[0]}</span></div>
+        <div class="strip" id="days">${Array.from({ length: cfg.horizon + 1 }, (_, k) => plus(cfg.today, k)).map(x => { const off = !c.week.some(w => w.weekday === new Date(x + 'T12:00:00Z').getUTCDay()); return h`<button type="button" class="${off ? 'off' : ''}" data-act="day" data-v="${x}" aria-pressed="${String(x === d.day)}" aria-label="${date(x, { weekday: 'long', day: 'numeric', month: 'long' })}"><span>${date(x, { weekday: 'short' }).slice(0, 3)}</span><b class="num">${+x.slice(8)}</b></button>`; })}</div></div>
+        ${slots.length ? h`<div class="parts" role="group" aria-label="Período">${parts.map(([n, l]) => h`<button type="button" data-act="part" data-v="${n}" aria-pressed="${String(n === d.part)}" ${new Raw(l.length ? '' : 'disabled')}>${n}<span class="num">${l.length}</span></button>`)}</div>
+        <div class="slots">${[...new Set(parts.find(p => p[0] === d.part)[1].map(s => Math.floor(s / 60)))].map(x => h`<div class="hour">${parts.find(p => p[0] === d.part)[1].filter(s => Math.floor(s / 60) === x).map(s => h`<button type="button" class="slot m${Math.floor(s % 60 / 15)}" data-act="slot" data-v="${s}" aria-pressed="${String(s === d.start)}">${hm(s)}</button>`)}</div>`)}</div>` : h`<p class="lead">Sem horário livre neste dia. Tente outro dia ou outro profissional.</p>`}`}
+        ${bar(d.start === null ? 'Escolha a hora' : hm(d.start), d.start === null ? what : longDay(d.day).split(',')[0] + ', ' + what, 'step', 'Revisar', d.start !== null, 3)}`, 'quando');
+    }
+    return shell('agendar', h`${head('Tudo certo?')}<div class="ticket"><p class="when">${longDay(d.day)}</p><p class="time num">${hm(d.start)}</p><p class="muted">Termina por volta de ${hm(d.start + dur)}</p></div>
+      <div class="card person">${ava(pro)}<div class="grow"><span class="small muted">Profissional</span><h3>${pro.name}</h3></div>${btn('step', 'Trocar', 'plain', { v: 2 })}</div>
+      <div class="card"><ul class="list">${sel.map(s => h`<li><span class="grow">${s.name}<br><span class="small muted">${s.minutes} min</span></span><span class="num">${money(s.price_cents)}</span></li>`)}<li><h3 class="grow">Total</h3><strong class="num">${money(total)}</strong></li></ul></div>
+      <div class="card"><h3>Quando quer ser avisado?</h3><p class="small muted">Escolha um ou mais avisos para este horário.</p><div class="chips" role="group" aria-label="Avisar antes">${ORDER.map(r => h`<button type="button" data-act="remindAt" data-v="${r}" aria-pressed="${String((d.remind ?? user.reminders).includes(r))}">${WHEN[r]}</button>`)}</div></div>
+      <p class="small muted note">Você paga na barbearia. Dá para cancelar pelo app até 2 horas antes.</p>${bar(money(total), dur + ' min', 'book', 'Confirmar', true, '')}`);
+  },
+
+  async horarios() {
+    const [o, c] = await Promise.all([api('GET', '/overview'), api('GET', '/catalog')]), up = o.appointments.filter(a => a.upcoming).reverse(), past = o.appointments.filter(a => !a.upcoming);
+    const st = { done: 'Atendido', cancelled: 'Cancelado', noshow: 'Não compareceu', booked: 'Aguardando baixa' }; upcoming = up.length;
+    const face = n => ava(c.pros.find(p => p.name === n) || { name: n }), leaf = d => h`<div class="leaf"><b class="num">${+d.slice(8)}</b><span>${date(d, { month: 'short' }).replace('.', '')}</span></div>`;
+    const months = [...new Set(past.map(a => a.day.slice(0, 7)))];
+    return shell('horarios', h`<h1>Seus horários</h1><section><h2>Marcados</h2>${up.length ? up.map(a => h`<div class="appt visit"><div class="top">${leaf(a.day)}<div class="grow"><p class="small muted">${longDay(a.day)}</p><p class="at num">${hm(a.start_min)}</p><p class="small muted">Até ${hm(a.end_min)}</p></div></div>
+      <div class="who">${face(a.pro)}<div class="grow"><h3>${names(a)}</h3><p class="small muted">com ${a.pro}</p></div><strong class="num">${money(a.items.reduce((n, i) => n + i.price_cents, 0))}</strong></div>
+      <div class="facts">${presence(a)}${until(a)}</div>${!a.confirmed && h`<div class="actions">${btn('confirm', 'Confirmar presença', 'main wide', { id: a.id })}</div>`}
+      <div class="facts alerts"><span class="muted">${a.reminders.length ? 'Avisar ' + whenList(a.reminders) : 'Sem avisos'}</span>${btn('remindEdit', 'Mudar', 'plain', { id: a.id })}</div>
+      <div class="row actions"><a class="btn line" href="/api/appointments/${a.id}/ics" download>Pôr na agenda</a>${btn('cancel', 'Cancelar', 'soft danger', { id: a.id })}</div></div>`) : h`<div class="appt visit"><p class="muted">Nenhum horário marcado.</p><a class="btn main wide actions" href="#agendar">Escolher horário</a></div>`}</section>
+      <section><h2>Histórico</h2>${months.length ? months.map(m => h`<h3 class="month">${cap(date(m + '-01', { month: 'long', year: 'numeric' }))}</h3><ul class="list past">${past.filter(a => a.day.startsWith(m)).map(a => h`<li class="${a.status}">${leaf(a.day)}<div class="grow"><h3>${names(a)}</h3><p class="small muted">${hm(a.start_min)}, com ${a.pro}</p></div><div class="small status ${a.status}">${a.status === 'done' && h`<strong class="num">${a.paid_cents ? money(a.paid_cents) : 'Pelo plano'}</strong><br>`}${st[a.status]}</div></li>`)}</ul>`) : h`<p class="muted">Nenhum atendimento ainda.</p>`}</section>`);
+  },
+
+  async clube() {
+    const [o, c] = await Promise.all([api('GET', '/overview'), api('GET', '/catalog')]), next = c.rewards.find(r => r.cost > o.points);
+    const live = o.purchases.filter(p => p.status === 'pending' || p.expires >= cfg.today);
+    return shell('clube', h`<h1>Clube</h1><section class="panel"><p>Seus pontos</p><p class="big num">${o.points}</p>${next && h`<progress class="meter" max="${next.cost}" value="${o.points}" aria-label="Pontos para o próximo prêmio"></progress><p class="small muted">Faltam ${next.cost - o.points} para: ${next.name}</p>`}</section>
+      <section><h2>Prêmios</h2><ul class="list">${c.rewards.map(r => h`<li><div class="grow"><h3>${r.name}</h3><p class="small muted">${r.cost} pontos</p></div><button type="button" class="btn line" data-act="redeem" data-id="${r.id}" data-name="${r.name}" data-cost="${r.cost}" ${new Raw(r.cost > o.points ? 'disabled' : '')}>Trocar</button></li>`)}</ul>
+      ${o.redemptions.some(r => !r.delivered) && h`<div class="panel"><h3>Para retirar no balcão</h3>${o.redemptions.filter(r => !r.delivered).map(r => h`<p>${r.name} (troca nº ${r.id})</p>`)}</div>`}</section>
+      ${live.length > 0 && h`<section><h2>Seus planos</h2>${live.map(p => h`<div class="panel"><h3>${p.name}</h3>${p.status === 'pending' ? h`<p>Pague ${money(p.price_cents)} na barbearia para ativar.</p>` : h`<p>${p.remaining} de ${p.credits} usos de ${p.service.toLowerCase()}, até ${shortDay(p.expires)}</p>`}</div>`)}</section>`}
+      ${o.ledger.length > 0 && h`<section><h2>Histórico de pontos</h2><ul class="list">${o.ledger.slice(0, 12).map(l => h`<li><div class="grow"><h3>${l.reason}</h3><p class="small muted">${new Date(l.created).toLocaleDateString('pt-BR')}</p></div><strong class="num">${l.delta > 0 ? '+' : '−'}${Math.abs(l.delta)}</strong></li>`)}</ul></section>`}
+      <section><h2>Planos à venda</h2><ul class="list">${c.plans.map(p => h`<li><div class="grow"><h3>${p.name}</h3><p class="small muted">${p.kind === 'subscription' ? 'Assinatura' : 'Pacote'}: ${p.credits} usos de ${p.service.toLowerCase()} em ${p.days} dias</p><p class="num">${money(p.price_cents)}</p></div>${btn('plan', 'Pedir', 'line', { id: p.id, name: p.name, price: p.price_cents })}</li>`)}</ul></section>`);
+  },
+
+  async conta() {
+    const client = user.role === 'client', [o, c] = client ? await Promise.all([api('GET', '/overview'), api('GET', '/catalog')]) : [], fav = c?.pros.find(p => p.id === user.fav_pro);
+    const row = (ic, t, s) => h`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ic}"/></svg><span class="grow"><h3>${t}</h3><span class="small muted">${s}</span></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>`;
+    const open = (ic, t, s, body) => h`<details><summary>${row(ic, t, s)}</summary><div class="in">${body}</div></details>`, link = (to, ic, t, s) => h`<a href="#${to}">${row(ic, t, s)}</a>`;
+    const form = (name, body, label) => h`<form data-form="${name}">${body}<p class="err" role="alert"></p><button class="btn">${label}</button></form>`, now = (n = 'current') => field(n, 'Senha atual', { type: 'password', autocomplete: 'current-password' });
+    const pick = (id, label, on, l) => h`<label>${label}<select id="${id}">${l.map(([v, n]) => h`<option value="${v}" ${new Raw(on === v ? 'selected' : '')}>${n}</option>`)}</select></label>`, group = (t, body) => h`<section><h2>${t}</h2><div class="menu">${body}</div></section>`;
+    const lock = 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', bell = 'M6 17V11a6 6 0 0112 0v6l2 2H4zM10 21h4';
+    const done = o?.appointments.filter(x => x.status === 'done').length;
+    return shell('conta', h`<div class="me">${user.photo ? h`<img class="ava" alt="" data-api="/api/me/photo?v=${user.photo}">` : h`<span class="ava" aria-hidden="true">${user.name[0]}</span>`}<div class="grow"><h1>${user.name}</h1><p class="muted">${user.email}</p><div class="row">${photoBtns('me', user.id, user.photo)}</div></div></div>
+      ${client && h`<div class="nums"><div><strong class="num">${done}</strong><span class="small muted">${done === 1 ? 'visita' : 'visitas'}</span></div><a href="#clube"><strong class="num">${o.points}</strong><span class="small muted">pontos</span></a><div><strong class="num">${o.appointments.filter(x => x.upcoming).length}</strong><span class="small muted">por vir</span></div></div>`}
+      ${group('Seus dados', [open(icon.conta, 'Dados pessoais', user.phone, form('me', [field('name', 'Nome', { value: user.name, minlength: 2, autocomplete: 'name' }), field('phone', 'Celular com DDD', { type: 'tel', value: user.phone, autocomplete: 'tel' }), client && field('birthday', 'Data de nascimento (opcional)', { type: 'date', value: user.birthday, max: cfg.today, required: null })], 'Salvar dados')),
+        open('M4 6h16v12H4zM4 7l8 6 8-6', 'E-mail', 'Usado para entrar no app', form('email', [field('email', 'Novo e-mail', { type: 'email', value: user.email, autocomplete: 'email' }), now()], 'Trocar e-mail'))])}
+      ${client && group('No atendimento', [open('M12 3l2.700 5.600 6.300.900-4.500 4.300 1 6.200-5.500-2.900L6.500 20l1-6.200L3 9.500l6.300-.900z', 'Profissional favorito', fav ? fav.name : 'Sem preferência', form('fav', h`<label>Já vem escolhido quando você agenda<select name="fav_pro"><option value="0">Sem preferência</option>${c.pros.map(p => h`<option value="${p.id}" ${new Raw(p.id === user.fav_pro ? 'selected' : '')}>${p.name}</option>`)}</select></label>`, 'Salvar favorito')),
+        open('M5 4h14v16H5zM8 9h8M8 13h8M8 17h5', 'Observações para o barbeiro', user.note || 'Como você gosta do corte, alergias', form('note', h`<label>A barbearia vê isto junto do seu horário<textarea name="note" rows="4" maxlength="300">${user.note}</textarea></label>`, 'Salvar observações')),
+        open('M5 20V10M12 20V4M19 20v-7', 'Gastos', 'Quanto você gastou em cada mês', o.spending.length ? h`<ul class="list">${o.spending.map(s => h`<li><div class="grow"><h3>${cap(date(s.month + '-01', { month: 'long', year: 'numeric' }))}</h3><p class="small muted">Atendimentos ${money(s.visits)}${s.plans ? ', planos ' + money(s.plans) : ''}</p></div><strong class="num">${money(s.visits + s.plans)}</strong></li>`)}</ul>` : h`<p class="muted">Seus gastos aparecem depois do primeiro atendimento.</p>`)])}
+      ${group('Preferências', [client && open(bell, 'Lembretes', whenList(user.reminders) || 'Desligados', h`${form('reminders', remindBoxes(user.reminders), 'Salvar lembretes')}
+          <p class="small muted">Esta é a sua escolha padrão. Ao agendar, você pode mudar só naquele horário. Os avisos aparecem enquanto o app estiver aberto.</p>${canNotify() ? Notification.permission === 'granted' ? h`<p class="seal yes">Notificações ligadas neste aparelho</p>` : Notification.permission === 'denied' ? h`<p class="muted">As notificações estão bloqueadas nas configurações do navegador.</p>` : btn('allow', 'Ligar notificações', 'line') : h`<p class="small muted">Neste endereço, o navegador não permite notificações com a tela bloqueada. Toque em Pôr na agenda depois de marcar: o calendário do celular avisa no lugar do app.</p>`}`),
+        open('M20 14A8 8 0 1110 4a6.500 6.500 0 0010 10z', 'Aparência', 'Tema e tamanho da letra', [pick('tema', 'Tema', themePref(), [['auto', 'Igual ao aparelho'], ['light', 'Claro'], ['dark', 'Escuro']]), pick('letra', 'Tamanho da letra', localStorage.getItem('letra') || 'normal', [['normal', 'Normal'], ['grande', 'Grande'], ['maior', 'Muito grande']])])])}
+      ${group('Segurança', [open(lock, 'Senha', 'Troque quando quiser', form('password', [now(), field('password', 'Nova senha com 8 caracteres ou mais', { type: 'password', minlength: 8, autocomplete: 'new-password' })], 'Trocar senha')),
+        open('M4 5h16v11H4zM9 20h6M12 16v4', 'Outros aparelhos', 'Sair da conta em todos, menos neste', h`<p>Use se você entrou em um celular ou computador que não é seu.</p>${btn('others', 'Sair dos outros aparelhos', 'line')}`),
+        client && open('M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13', 'Excluir conta', 'Apaga seus dados pessoais', h`<p>Seus horários marcados são cancelados e você perde pontos e planos. Isso não pode ser desfeito.</p>${form('erase', now(), 'Excluir minha conta')}`)])}
+      <section>${btn('logout', 'Sair da conta', 'soft danger wide')}</section>`);
+  },
+
+  async agenda() {
+    const d = await api('GET', '/admin/day?day=' + (agendaDay || cfg.today)); agendaDay = d.day; cfg.today = d.today;
+    const st = { done: 'Atendido', noshow: 'Não compareceu' };
+    return shell('agenda', h`<div class="row between"><h1>${longDay(d.day)}</h1><div class="row">${btn('shift', 'Dia anterior', 'plain', { v: -1 })}${btn('shift', 'Próximo dia', 'plain', { v: 1 })}</div></div><p class="lead">${plural(d.appointments.length, 'atendimento', 'atendimentos')}</p>
+      <section class="agenda">${d.pros.map(p => { const list = [...d.appointments.filter(a => a.pro_id === p.id), ...d.blocks.filter(b => b.pro_id === p.id).map(b => ({ ...b, block: true }))].sort((a, b) => a.start_min - b.start_min);
+        return h`<div><h2>${p.name}</h2>${list.length ? list.map(a => a.block ? h`<div class="appt block"><h3 class="num">${hm(a.start_min)} a ${hm(a.end_min)}</h3><p>${a.reason || 'Bloqueado'}</p></div>` : h`<div class="appt ${a.status}"><h3 class="num">${hm(a.start_min)} a ${hm(a.end_min)}</h3><div class="guest">${a.photo && h`<img class="ava" alt="" data-api="/api/admin/client-photo/${a.user_id}?v=${a.photo}">`}<p><strong>${a.client}</strong> <a href="tel:${a.phone}">${a.phone}</a></p></div>${a.birthday && a.birthday.slice(5) === a.day.slice(5) && h`<p class="seal yes">Faz aniversário neste dia</p>`}${a.note && h`<p class="note-box">${a.note}</p>`}<p class="muted">${names(a)}, ${money(a.items.reduce((n, i) => n + i.price_cents, 0))}</p>
+          ${a.status === 'booked' ? h`<div class="facts">${presence(a, 'Aguardando confirmação')}</div><div class="row actions">${!a.confirmed && btn('confirmFor', 'Cliente confirmou', 'line', { id: a.id })}${a.day <= d.today && [btn('appt', 'Concluir', '', { id: a.id, to: 'complete' }), btn('appt', 'Faltou', 'plain', { id: a.id, to: 'noshow' })]}${btn('appt', 'Cancelar', 'plain danger', { id: a.id, to: 'cancel' })}</div>` : h`<p>${st[a.status]}${a.status === 'done' && ', recebido ' + money(a.paid_cents)}</p>`}</div>`) : h`<p class="muted">Agenda livre.</p>`}</div>`; })}</section>`);
+  },
+  async balcao() {
+    const d = await api('GET', '/admin/counter');
+    return shell('balcao', h`<h1>Balcão</h1><section><h2>Planos aguardando pagamento</h2>${d.purchases.length ? h`<ul class="list">${d.purchases.map(p => h`<li><div class="grow"><h3>${p.client}</h3><p class="muted">${p.name}, ${money(p.price_cents)}</p></div><div class="row">${btn('purchase', 'Recebi, ativar', '', { id: p.id, to: 'confirm' })}${btn('purchase', 'Recusar', 'plain danger', { id: p.id, to: 'cancel' })}</div></li>`)}</ul>` : h`<p class="muted">Nenhum pedido aberto.</p>`}</section>
+      <section><h2>Prêmios para entregar</h2>${d.redemptions.length ? h`<ul class="list">${d.redemptions.map(r => h`<li><div class="grow"><h3>${r.client}</h3><p class="muted">${r.name} (troca nº ${r.id})</p></div>${btn('deliver', 'Entreguei', '', { id: r.id })}</li>`)}</ul>` : h`<p class="muted">Nenhum prêmio aguardando.</p>`}</section>`);
+  },
+  async ajustes() {
+    const d = setup = await api('GET', '/admin/setup');
+    const sec = (kind, title, add, line) => h`<section><div class="row between"><h2>${title}</h2>${btn('edit', add, 'plain', { kind })}</div><ul class="list">${d[kind].map(x => h`<li><div class="grow"><h3>${x.name}</h3><p class="small muted">${line(x)}</p></div><div class="row">${kind === 'pros' && photoBtns('pro', x.id, x.photo)}${kind === 'pros' && btn('hours', 'Expediente', 'plain', { id: x.id })}${btn('edit', 'Editar', 'plain', { kind, id: x.id })}${btn('remove', 'Remover', 'plain danger', { kind, id: x.id, name: x.name })}</div></li>`)}</ul></section>`;
+    return shell('ajustes', h`<h1>Ajustes</h1><section><div class="row between"><h2>Barbearia</h2><div class="row">${photoBtns('cover', 1, d.shop.cover)}${btn('shop', 'Editar', 'plain')}</div></div>${d.shop.name ? h`<h3>${d.shop.name}</h3><p class="muted">${d.shop.address}, ${d.shop.phone}</p>` : h`<p class="muted">Preencha nome, endereço e telefone para o cliente achar a barbearia.</p>`}</section>${sec('services', 'Serviços', 'Novo serviço', s => `${s.minutes} min, ${money(s.price_cents)}, ${s.points} pontos. ${s.pros.length === d.pros.length ? 'Todos fazem' : 'Com ' + d.pros.filter(p => s.pros.includes(p.id)).map(p => p.name).join(' e ')}`)}
+      ${sec('pros', 'Profissionais', 'Novo profissional', p => { const n = d.hours.filter(x => x.pro_id === p.id).length; return n ? `Atende ${plural(n, 'dia', 'dias')} por semana` : 'Sem expediente: não aparece com horários'; })}
+      <section><div class="row between"><h2>Folgas e bloqueios</h2>${btn('block', 'Novo bloqueio', 'plain')}</div><ul class="list">${d.blocks.length ? d.blocks.map(b => h`<li><div class="grow"><h3>${b.pro}, ${shortDay(b.day)}</h3><p class="small muted">${hm(b.start_min)} a ${hm(b.end_min)}${b.reason && ', ' + b.reason}</p></div>${btn('remove', 'Remover', 'plain danger', { kind: 'blocks', id: b.id, name: 'este bloqueio' })}</li>`) : h`<li class="muted">Nenhum bloqueio.</li>`}</ul></section>
+      ${sec('products', 'Produtos no balcão', 'Novo produto', p => money(p.price_cents))}${sec('plans', 'Pacotes e assinaturas', 'Novo plano', p => `${p.credits} usos de ${p.service.toLowerCase()} em ${p.days} dias, ${money(p.price_cents)}`)}${sec('rewards', 'Prêmios', 'Novo prêmio', r => `${r.cost} pontos`)}`);
+  },
+};
+let setup;
+
+function modal(content) { const d = $('#dlg'); d.innerHTML = content; if (!d.open) d.showModal(); return d; }
+function ask(title, text, yes, danger) {
+  return new Promise(res => { const d = modal(h`<h2>${title}</h2><p>${text}</p><div class="row actions"><button class="btn ${danger ? 'line danger' : 'main'}" data-yes>${yes}</button><button class="btn plain" data-close>Voltar</button></div>`);
+    let ok = false; $('[data-yes]', d).onclick = () => { ok = true; d.close(); }; d.onclose = () => { d.onclose = null; res(ok); }; });
+}
+const val = (n, x, o = {}) => ({ value: x?.[n] ?? '', ...o });
+const forms = {
+  services: x => [field('name', 'Nome', val('name', x)), h`<div class="two">${field('minutes', 'Duração em minutos', val('minutes', x, { type: 'number', min: 5, max: 480 }))}${field('price', 'Preço em reais', { type: 'number', min: 0, step: '0.01', value: x ? x.price_cents / 100 : '' })}</div>`, field('points', 'Pontos que o cliente ganha', val('points', x, { type: 'number', min: 0 })), setup.pros.length > 0 && h`<fieldset class="checks"><legend>Quem faz</legend>${setup.pros.map(p => h`<label><input type="checkbox" name="pro_${p.id}" ${new Raw(!x || x.pros.includes(p.id) ? 'checked' : '')}>${p.name}</label>`)}</fieldset>`],
+  pros: x => [field('name', 'Nome', val('name', x))],
+  plans: x => [field('name', 'Nome', val('name', x)), h`<label>Tipo<select name="kind"><option value="package">Pacote</option><option value="subscription" ${new Raw(x?.kind === 'subscription' ? 'selected' : '')}>Assinatura</option></select></label><label>Serviço incluído<select name="service_id">${setup.services.map(s => h`<option value="${s.id}" ${new Raw(s.id === x?.service_id ? 'selected' : '')}>${s.name}</option>`)}</select></label><div class="two">${field('credits', 'Quantidade de usos', val('credits', x, { type: 'number', min: 1, max: 100 }))}${field('days', 'Validade em dias', val('days', x, { type: 'number', min: 1, max: 730 }))}</div>`, field('price', 'Preço em reais', { type: 'number', min: 0, step: '0.01', value: x ? x.price_cents / 100 : '' })],
+  products: x => [field('name', 'Nome', val('name', x)), field('price', 'Preço em reais', { type: 'number', min: 0, step: '0.01', value: x ? x.price_cents / 100 : '' })],
+  rewards: x => [field('name', 'Nome', val('name', x)), field('cost', 'Custo em pontos', val('cost', x, { type: 'number', min: 1 }))],
+};
+const TITLE = { services: 'serviço', pros: 'profissional', plans: 'plano', products: 'produto', rewards: 'prêmio' };
+const formModal = (title, form, body, data = '') => modal(h`<h2>${title}</h2><form data-form="${form}" ${new Raw(data)}>${body}<p class="err" role="alert"></p><div class="row"><button class="btn main">Salvar</button><button type="button" class="btn plain" data-close>Voltar</button></div></form>`);
+
+const reloadMe = async () => { user = (await api('GET', '/session')).user; };
+const saveMe = (part, msg) => go(async () => { await api('PUT', '/me', { name: user.name, phone: user.phone, ...part }); await reloadMe(); }, msg);
+const savePrefs = (part, msg) => go(async () => { await api('PUT', '/me/prefs', part); await reloadMe(); }, msg);
+async function sendPhoto(file, { kind, id }) {
+  let bmp; try { bmp = await createImageBitmap(file); } catch { throw new Error('Não foi possível abrir esta foto. Tente uma em JPG ou PNG.'); }
+  const cover = kind === 'cover', W = cover ? 1200 : 480, H = cover ? 675 : 480, k = Math.max(W / bmp.width, H / bmp.height), cv = document.createElement('canvas');
+  cv.width = W; cv.height = H; cv.getContext('2d').drawImage(bmp, (W - bmp.width * k) / 2, (H - bmp.height * k) / 2, bmp.width * k, bmp.height * k);
+  await go(async () => { await api('PUT', kind === 'me' ? '/me/photo' : `/admin/photo/${kind}/${id}`, { data: cv.toDataURL('image/jpeg', .82).split(',')[1] }); if (kind === 'me') await reloadMe(); }, 'Foto salva.');
+}
+const photoBtns = (kind, id, has) => [btn('photo', has ? 'Trocar foto' : 'Pôr foto', 'plain', { kind, id }), has && btn('unphoto', 'Tirar foto', 'plain danger', { kind, id })];
+const checks = (title, prefix, all, on) => h`<fieldset class="checks"><legend>${title}</legend>${Object.entries(all).map(([k, n]) => h`<label><input type="checkbox" name="${prefix}${k}" ${new Raw(on.includes(k) ? 'checked' : '')}>${n}</label>`)}</fieldset>`;
+const go = async (fn, msg) => { await fn(); if (msg) toast(msg); await render(); };
+const acts = {
+  demo: async e => { user = (await api('POST', '/demo-login', { role: e.role })).user; location.hash = TABS[user.role][0][0]; await render(); },
+  logout: () => go(async () => { await api('POST', '/logout'); user = null; draft = blank(); location.hash = 'entrar'; }),
+  service: e => { const v = +e.v, s = draft.services; draft.services = s.includes(v) ? s.filter(x => x !== v) : [...s, v]; return render(); },
+  step: async e => { draft.step = +e.v; await render(); scrollTo(0, 0); },
+  part: e => { draft.part = e.v; draft.start = null; return render(); },
+  withPro: e => { draft.pro = +e.id; draft.step = 1; location.hash = 'agendar'; },
+  photo: e => { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.onchange = () => i.files[0] && sendPhoto(i.files[0], e).catch(x => toast(x.message)); i.click(); },
+  unphoto: e => go(async () => { await api('DELETE', e.kind === 'me' ? '/me/photo' : `/admin/photo/${e.kind}/${e.id}`); if (e.kind === 'me') await reloadMe(); }, 'Foto removida.'),
+  others: async () => { if (await ask('Sair dos outros aparelhos?', 'Será preciso entrar de novo neles.', 'Sair dos outros')) await go(() => api('POST', '/me/logout-others'), 'Pronto. Só este aparelho continua conectado.'); },
+  more: e => { draft.services = [...draft.services, +e.v]; return render(); },
+  less: e => { const s = [...draft.services]; s.splice(s.lastIndexOf(+e.v), 1); draft.services = s; return render(); },
+  shop: () => formModal('Barbearia', 'shop', [field('name', 'Nome', val('name', setup.shop)), field('address', 'Endereço', val('address', setup.shop)), field('phone', 'Telefone', val('phone', setup.shop, { type: 'tel' })), h`<label>Sobre (opcional)<textarea name="about" rows="3" maxlength="600">${setup.shop.about}</textarea></label>`, field('whatsapp', 'WhatsApp com DDD (opcional)', val('whatsapp', setup.shop, { type: 'tel', required: null })), field('instagram', 'Perfil do Instagram (opcional)', val('instagram', setup.shop, { required: null })), checks('No local', 'a_', AMEN, setup.shop.amenities), checks('Como pagar', 'p_', PAY, setup.shop.payments)]),
+  pro: e => { draft.pro = +e.v; return render(); }, day: e => { draft.day = e.v; return render(); }, slot: e => { draft.start = +e.v; return render(); },
+  async book() {
+    let id; try { ({ id } = await api('POST', '/appointments', { services: draft.services, pro: draft.pro, day: draft.day, start: draft.start, reminders: draft.remind ?? user.reminders })); } catch (x) { toast(x.message); return render(); }
+    draft = blank(draft.pro); const moved = new Promise(r => addEventListener('hashchange', r, { once: true })); location.hash = 'inicio'; await moved;
+    const a = (await refreshSoon()).find(x => x.id === id); if (!a) return;
+    markPast(a); // não avisa do que acabou de marcar
+    modal(h`<div class="done"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="22"/><path d="M15 24.500l6.500 6.500L34 18"/></svg><h2>Agendamento realizado com sucesso</h2><p class="when">${longDay(a.day)}, às ${hm(a.start_min)}</p><p class="muted">${names(a)} com ${a.pro}</p>
+      <p class="small muted">Confirme sua presença para a barbearia saber que você vem. Se não puder ir, cancele até 2 horas antes.${a.reminders.length ? ' Avisaremos ' + whenList(a.reminders) + ', com o app aberto.' : ''}</p>${btn('confirm', 'Confirmar presença', 'main wide', { id })}<button type="button" class="btn line wide" data-close>Confirmar depois</button><a class="btn plain" href="/api/appointments/${id}/ics" download>Pôr na agenda do celular</a></div>`);
+  },
+  async again(e) { const c = await api('GET', '/catalog'), n = e.names.split('|'); draft.services = c.services.flatMap(s => n.filter(x => x === s.name).map(() => s.id)); draft.step = 2; location.hash = 'agendar'; },
+  confirm: async e => { await api('POST', `/appointments/${e.id}/confirm`); if ($('#dlg').open) $('#dlg').close(); hush(); toast('Presença confirmada. Até lá!'); await refreshSoon(); await render(); },
+  remindAt: e => { const v = +e.v, l = draft.remind ?? user.reminders; draft.remind = l.includes(v) ? l.filter(x => x !== v) : [...l, v]; return render(); },
+  remindEdit: async e => { const a = (await refreshSoon()).find(x => x.id === +e.id); if (a) formModal('Avisos deste horário', 'apptReminders', h`<input type="hidden" name="id" value="${a.id}">${remindBoxes(a.reminders)}`); },
+  confirmFor: e => go(() => api('POST', '/admin/confirm/' + e.id), 'Presença confirmada.'),
+  hush: () => hush(), see: () => { hush(); location.hash = 'horarios'; },
+  allow: async () => { const p = await Notification.requestPermission(); toast(p === 'granted' ? 'Notificações ligadas.' : 'Notificações não autorizadas.'); await render(); },
+  cancel: async e => { if (await ask('Cancelar este horário?', 'Ele volta a ficar livre para outros clientes.', 'Cancelar horário', true)) await go(() => api('POST', `/appointments/${e.id}/cancel`), 'Horário cancelado.'); },
+  redeem: async e => { if (await ask(e.name, `Trocar ${e.cost} pontos por este prêmio? Você retira no balcão.`, 'Trocar')) await go(() => api('POST', `/rewards/${e.id}/redeem`), 'Troca feita. Retire no balcão.'); },
+  plan: async e => { if (await ask(e.name, `O pagamento de ${money(+e.price)} é feito na barbearia. O plano começa a valer quando ela confirmar.`, 'Pedir')) await go(() => api('POST', `/plans/${e.id}/request`), 'Plano pedido.'); },
+  shift: e => { agendaDay = plus(agendaDay, +e.v); return render(); },
+  async appt(e) {
+    const t = { complete: ['Concluir atendimento?', 'Os pontos e o uso do plano são lançados agora. Isso não pode ser desfeito.', 'Concluir'], noshow: ['Cliente faltou?', 'O atendimento fecha sem cobrança e sem pontos.', 'Marcar falta'], cancel: ['Cancelar este atendimento?', 'O app não avisa o cliente. Ligue para ele.', 'Cancelar atendimento'] }[e.to];
+    if (!await ask(...t, e.to === 'cancel')) return;
+    await go(async () => { const r = await api('POST', `/admin/appointments/${e.id}/${e.to}`); if (e.to === 'complete') toast(`Concluído. Receber ${money(r.paid_cents)}.`); });
+  },
+  purchase: async e => { const ok = e.to === 'confirm'; if (await ask(ok ? 'Ativar plano?' : 'Recusar pedido?', ok ? 'Confirme só depois de receber o pagamento.' : 'O pedido sai da lista.', ok ? 'Ativar' : 'Recusar', !ok)) await go(() => api('POST', `/admin/purchases/${e.id}/${e.to}`), ok ? 'Plano ativado.' : 'Pedido recusado.'); },
+  deliver: e => go(() => api('POST', `/admin/redemptions/${e.id}/deliver`), 'Prêmio entregue.'),
+  edit: e => { const x = setup[e.kind].find(i => i.id === +e.id); formModal((x ? 'Editar ' : 'Novo ') + TITLE[e.kind], 'catalog', forms[e.kind](x), h`data-kind="${e.kind}" data-id="${x?.id || ''}"`); },
+  remove: async e => { if (await ask('Remover?', `${cap(e.name)} deixa de aparecer no app.`, 'Remover', true)) await go(() => api('DELETE', `/admin/${e.kind}/${e.id}`), 'Removido.'); },
+  hours: e => { const p = setup.pros.find(x => x.id === +e.id); const t = (n, l, v) => h`<label>${l}<input type="time" name="${n}" value="${v == null ? '' : hm(v)}"></label>`;
+    formModal('Expediente: ' + p.name, 'hours', h`<p class="small muted">Deixe entrada e saída em branco nos dias de folga.</p><div class="hours">${[1, 2, 3, 4, 5, 6, 0].map(w => { const r = setup.hours.find(x => x.pro_id === p.id && x.weekday === w) || {}; return h`<fieldset><legend>${cap(date(plus('2027-02-28', w), { weekday: 'long' }))}</legend>${t('s' + w, 'Entrada', r.start_min)}${t('bs' + w, 'Pausa, início', r.break_start)}${t('be' + w, 'Pausa, fim', r.break_end)}${t('e' + w, 'Saída', r.end_min)}</fieldset>`; })}</div>`, h`data-id="${p.id}"`); },
+  block: () => formModal('Novo bloqueio', 'block', h`<label>Profissional<select name="pro">${setup.pros.map(p => h`<option value="${p.id}">${p.name}</option>`)}</select></label>${field('day', 'Dia', { type: 'date', min: cfg.today, value: cfg.today })}<div class="two">${field('start', 'Início', { type: 'time' })}${field('end', 'Fim', { type: 'time' })}</div>${field('reason', 'Motivo (opcional)', { required: null })}`),
+};
+const submits = {
+  async login(f) { user = (await api('POST', '/login', f)).user; location.hash = TABS[user.role][0][0]; await render(); },
+  async signup(f) { user = (await api('POST', '/signup', f)).user; location.hash = 'inicio'; await render(); },
+  me: f => saveMe(f, 'Dados salvos.'), note: f => saveMe(f, 'Observações salvas.'),
+  fav: f => { draft.pro = null; return savePrefs({ fav_pro: +f.fav_pro }, 'Favorito salvo.'); },
+  reminders: f => savePrefs({ reminders: picked(f) }, 'Lembretes salvos.'),
+  async apptReminders(f) { await api('PUT', `/appointments/${f.id}/reminders`, { reminders: picked(f) }); const a = (await refreshSoon()).find(x => x.id === +f.id); if (a) markPast(a); if ($('#dlg').open) $('#dlg').close(); toast('Avisos salvos.'); await render(); },
+  email: f => go(async () => { await api('PUT', '/me/email', f); await reloadMe(); }, 'E-mail trocado.'),
+  async erase(f) { if (!await ask('Excluir sua conta?', 'Seus dados são apagados e os horários marcados, cancelados. Isso não pode ser desfeito.', 'Excluir conta', true)) return;
+    await api('POST', '/me/delete', f); user = null; soon = []; draft = blank(); location.hash = 'entrar'; toast('Conta excluída.'); await render(); },
+  password: f => go(() => api('PUT', '/me/password', f), 'Senha trocada.'),
+  async catalog(f, d) { const b = { ...f }; for (const k of ['minutes', 'points', 'service_id', 'credits', 'days', 'cost']) if (k in b) b[k] = Number(b[k]); if ('price' in b) { b.price_cents = Math.round(Number(b.price) * 100); delete b.price; }
+    if (d.kind === 'services') { b.pros = Object.keys(b).filter(k => k.startsWith('pro_')).map(k => +k.slice(4)); if (!setup.pros.length) delete b.pros; }
+    await api(d.id ? 'PUT' : 'POST', `/admin/${d.kind}${d.id ? '/' + d.id : ''}`, b); $('#dlg').close(); await go(() => {}, 'Salvo.'); },
+  async hours(f, d) { const hours = []; for (let w = 0; w < 7; w++) { const s = f['s' + w], e = f['e' + w], a = f['bs' + w], b = f['be' + w]; if (!s && !e) continue; if (!s || !e) throw new Error('Preencha entrada e saída, ou deixe as duas em branco.'); if (!a !== !b) throw new Error('Preencha o início e o fim da pausa.');
+      hours.push({ weekday: w, start: mins(s), end: mins(e), breakStart: a ? mins(a) : null, breakEnd: b ? mins(b) : null }); }
+    await api('PUT', `/admin/pros/${d.id}/hours`, { hours }); $('#dlg').close(); await go(() => {}, 'Expediente salvo.'); },
+  async shop(f) { const on = p => Object.keys(f).filter(k => k.startsWith(p)).map(k => k.slice(2)); const { name, address, phone, about, whatsapp, instagram } = f;
+    await api('PUT', '/admin/shop', { name, address, phone, about, whatsapp, instagram, amenities: on('a_'), payments: on('p_') }); $('#dlg').close(); await go(() => {}, 'Dados da barbearia salvos.'); },
+  async block(f) { await api('POST', '/admin/blocks', { pro: +f.pro, day: f.day, start: mins(f.start), end: mins(f.end), reason: f.reason }); $('#dlg').close(); await go(() => {}, 'Bloqueio salvo.'); },
+};
+
+const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function filter() { const q = fold(search.trim()), rows = [...document.querySelectorAll('[data-nome]')]; for (const r of rows) r.hidden = !r.dataset.nome.includes(q); const n = $('#nada'); if (n) n.hidden = rows.some(r => !r.hidden); }
+document.addEventListener('input', e => { if (e.target.id === 'busca') { search = e.target.value; filter(); } if (e.target.id === 'tema') { localStorage.setItem('tema', e.target.value); applyTheme(); } if (e.target.id === 'letra') { localStorage.setItem('letra', e.target.value); applySize(); } });
+const applySize = () => { document.documentElement.dataset.letra = localStorage.getItem('letra') || 'normal'; }; applySize();
+let seq = 0, shown;
+async function render() {
+  const n = ++seq, want = location.hash.slice(1), tabs = user ? [...TABS[user.role].map(t => t[0]), ...(user.role === 'client' ? ['casa'] : [])] : ['entrar', 'cadastro'], tab = tabs.includes(want) ? want : tabs[0];
+  let out; try { out = await views[tab](); } catch (e) { if (!user && tab !== 'entrar') return; out = h`<div class="shell bare"><main><h1>Não foi possível abrir</h1><p class="lead">${e.message}</p><div class="actions">${btn('retry', 'Tentar de novo', 'main')}</div></main></div>`; }
+  if (n !== seq) return;
+  const scroll = $('#days')?.scrollLeft, ae = document.activeElement?.dataset, same = shown === tab;
+  $('#app').innerHTML = out; filter();
+  if (same) { if (scroll && $('#days')) $('#days').scrollLeft = scroll; if (ae?.act) [...document.querySelectorAll(`[data-act="${ae.act}"]`)].find(b => b.dataset.v === ae.v && b.dataset.id === ae.id)?.focus({ preventScroll: true }); }
+  else { scrollTo(0, 0); $('main')?.classList.add('enter'); }
+  shown = tab;
+}
+acts.retry = () => render();
+document.addEventListener('click', async ev => {
+  if (ev.target.closest('[data-close]')) return $('#dlg').close();
+  const b = ev.target.closest('[data-act]'); if (!b || b.disabled) return;
+  try { await acts[b.dataset.act](b.dataset); } catch (e) { toast(e.message); }
+});
+document.addEventListener('submit', async ev => {
+  ev.preventDefault(); const f = ev.target, b = $('button:not([type=button])', f), err = $('.err', f); err.textContent = ''; b.disabled = true;
+  try { await submits[f.dataset.form](Object.fromEntries(new FormData(f)), f.dataset); } catch (e) { err.textContent = e.message; } finally { b.disabled = false; }
+});
+addEventListener('hashchange', render);
+document.addEventListener('visibilitychange', async () => { if (!document.hidden && cfg) try { cfg = await api('GET', '/config'); } catch {} });
+function watchChanges() {
+  let version; const es = new EventSource('/api/live');
+  es.addEventListener('code', e => { if (version && version !== e.data) location.reload(); version = e.data; });
+  // Não redesenha enquanto a pessoa digita ou está com uma janela aberta.
+  es.addEventListener('data', () => { sync(); if (user && !$('#dlg').open && !$('details[open]') && !document.activeElement?.matches('input,select')) render(); });
+}
+// Lembretes: cada marca avisa uma vez por agendamento, em cada aparelho.
+const markPast = a => localStorage.setItem('aviso:' + a.id, a.reminders.filter(s => minsTo(a.at) <= s).sort((x, y) => x - y)[0] ?? 9999);
+const canNotify = () => isSecureContext && 'Notification' in window && 'serviceWorker' in navigator;
+const hush = () => $('#aviso')?.remove();
+async function refreshSoon() {
+  if (user?.role !== 'client') return soon = [];
+  const t = Date.now(); return soon = (await api('GET', '/overview')).appointments.filter(a => a.upcoming && a.starts_in > 0).map(a => ({ ...a, at: t + a.starts_in * 6e4 }));
+}
+function remind() {
+  for (const el of document.querySelectorAll('[data-until]')) el.textContent = left(minsTo(+el.dataset.until));
+  if (user?.role !== 'client') return hush();
+  for (const a of [...soon].sort((x, y) => x.at - y.at)) {
+    const m = minsTo(a.at), step = STEPS.find(s => m <= s && a.reminders.includes(s)), key = 'aviso:' + a.id;
+    if (m <= 0 || !step || step >= +(localStorage.getItem(key) ?? 9999)) continue;
+    localStorage.setItem(key, step); hush();
+    const title = a.confirmed ? `${left(m)} para o seu horário` : 'Confirme sua presença', text = `${a.confirmed ? 'Presença confirmada' : left(m) + ' para o seu horário'}. ${names(a)} com ${a.pro}, ${longDay(a.day).toLowerCase()} às ${hm(a.start_min)}.`;
+    const el = document.createElement('div'); el.id = 'aviso'; el.setAttribute('role', 'alert');
+    el.innerHTML = h`<h3>${title}</h3><p>${text}</p><div class="row">${a.confirmed ? btn('see', 'Ver horário', 'main') : btn('confirm', 'Confirmar presença', 'main', { id: a.id })}${btn('hush', 'Fechar', 'plain')}</div>`;
+    document.body.append(el); navigator.vibrate?.(200);
+    if (canNotify() && Notification.permission === 'granted') navigator.serviceWorker.ready.then(r => r.showNotification(title, { body: text, icon: './icon-192.png', tag: key })).catch(() => {});
+    break;
+  }
+}
+const sync = () => refreshSoon().then(remind).catch(() => {});
+setInterval(remind, 15000); setInterval(sync, 300000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+addEventListener('hashchange', sync);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+try { [cfg, { user }] = await Promise.all([api('GET', '/config'), api('GET', '/session')]); await render(); sync(); if (cfg.live) watchChanges(); }
+catch (e) { $('#app').innerHTML = h`<main><h1>Sem conexão</h1><p class="lead">${e.message}</p></main>`; }
+// Trocar de tela fecha a janela aberta, para ela não ficar sobre outra página.
+addEventListener('hashchange', () => { const d = document.querySelector('#dlg'); if (d?.open) d.close(); });

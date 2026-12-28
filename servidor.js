@@ -1,0 +1,629 @@
+// Faz o servidor do app rodar dentro do navegador: banco, senhas e pedidos ficam neste aparelho.
+globalThis.process ??= { env: {} };
+const enc = new TextEncoder(), dec = new TextDecoder();
+class Buffer extends Uint8Array {
+  static from(v, kind) { return super.from(typeof v !== 'string' ? v : kind === 'base64' ? Uint8Array.from(atob(v.replace(/[^A-Za-z0-9+/]/g, '')), c => c.charCodeAt(0)) : enc.encode(v)); }
+  static isBuffer(v) { return v instanceof Buffer; }
+  static concat(l) { const b = new Buffer(l.reduce((n, p) => n + p.length, 0)); let i = 0; for (const p of l) { b.set(p, i); i += p.length; } return b; }
+  toString(kind) { return kind === 'hex' ? Array.from(this, x => x.toString(16).padStart(2, '0')).join('') : dec.decode(this); }
+}
+const randomBytes = n => crypto.getRandomValues(new Buffer(n));
+const http = { createServer: fn => fn }, readFile = async () => { throw new Error('sem arquivos'); };
+const extname = p => p.slice(p.lastIndexOf('.')), join = (...p) => p.join('/'), normalize = p => p, sep = '/', fileURLToPath = () => '';
+
+async function hashPassword(p, salt = randomBytes(16)) {
+  const k = await crypto.subtle.importKey('raw', enc.encode(p), 'PBKDF2', false, ['deriveBits']);
+  return Buffer.from(salt).toString('hex') + ':' + Buffer.from(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 100000 }, k, 256))).toString('hex');
+}
+const checkPassword = async (p, stored) => await hashPassword(p, Uint8Array.from(stored.split(':')[0].match(/../g), x => parseInt(x, 16))) === stored;
+const DUMMY = '00'.repeat(16) + ':x', newToken = () => randomBytes(24).toString('hex'), sha = t => t;
+
+let SQL, base;
+class DatabaseSync {
+  constructor(bytes) { base = this; this.db = new SQL.Database(bytes); }
+  exec(s) { this.db.exec(s.replace('PRAGMA journal_mode=WAL;', '')); }
+  prepare(sql) {
+    const use = (p, fn) => { const s = this.db.prepare(sql); try { if (p.length) s.bind(p); return fn(s); } finally { s.free(); } };
+    const all = (...p) => use(p, s => { const r = []; while (s.step()) r.push(s.getAsObject()); return r; });
+    return { all, get: (...p) => use(p, s => s.step() ? s.getAsObject() : undefined),
+      run: (...p) => { use(p, s => { while (s.step()); }); return { changes: this.db.getRowsModified(), lastInsertRowid: this.db.exec('SELECT last_insert_rowid()')[0].values[0][0] }; } };
+  }
+  bytes() { const b = this.db.export(); this.db.exec('PRAGMA foreign_keys=ON'); return b; }
+  close() { this.db.close(); }
+}
+
+const TZ = process.env.FUSO || 'America/Sao_Paulo';
+const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit',
+  day: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+function local(ms) {
+  const p = Object.fromEntries(fmt.formatToParts(ms).map(x => [x.type, x.value]));
+  return { day: `${p.year}-${p.month}-${p.day}`, min: +p.hour * 60 + +p.minute };
+}
+const validDay = d => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d) &&
+  !Number.isNaN(Date.parse(d + 'T00:00:00Z')) && new Date(d + 'T00:00:00Z').toISOString().startsWith(d);
+const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const weekday = d => new Date(d + 'T00:00:00Z').getUTCDay();
+function toUtc(day, min) {
+  const guess = Date.parse(day + 'T00:00:00Z') + min * 6e4;
+  const l = local(guess);
+  return guess - (Date.parse(l.day + 'T00:00:00Z') + l.min * 6e4 - guess);
+}
+
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE COLLATE NOCASE, pass TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'client' CHECK(role IN('client','admin')),
+  created INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS sessions(
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS services(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, minutes INTEGER NOT NULL CHECK(minutes BETWEEN 5 AND 480),
+  price_cents INTEGER NOT NULL CHECK(price_cents>=0), points INTEGER NOT NULL DEFAULT 0 CHECK(points>=0),
+  active INTEGER NOT NULL DEFAULT 1) STRICT;
+CREATE TABLE IF NOT EXISTS pros(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1) STRICT;
+-- Sem linhas para um servico, todos os profissionais fazem.
+CREATE TABLE IF NOT EXISTS service_pros(
+  service_id INTEGER NOT NULL REFERENCES services(id), pro_id INTEGER NOT NULL REFERENCES pros(id),
+  PRIMARY KEY(service_id,pro_id)) STRICT;
+CREATE TABLE IF NOT EXISTS shop(
+  id INTEGER PRIMARY KEY CHECK(id=1), name TEXT NOT NULL, address TEXT NOT NULL, phone TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS products(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, price_cents INTEGER NOT NULL CHECK(price_cents>=0),
+  active INTEGER NOT NULL DEFAULT 1) STRICT;
+CREATE TABLE IF NOT EXISTS photos(
+  kind TEXT NOT NULL CHECK(kind IN('cover','pro')), ref INTEGER NOT NULL, bytes BLOB NOT NULL, v INTEGER NOT NULL,
+  PRIMARY KEY(kind,ref)) STRICT;
+CREATE TABLE IF NOT EXISTS user_photos(
+  user_id INTEGER PRIMARY KEY REFERENCES users(id), bytes BLOB NOT NULL, v INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS hours(
+  pro_id INTEGER NOT NULL REFERENCES pros(id), weekday INTEGER NOT NULL CHECK(weekday BETWEEN 0 AND 6),
+  start_min INTEGER NOT NULL, end_min INTEGER NOT NULL, break_start INTEGER, break_end INTEGER,
+  PRIMARY KEY(pro_id,weekday), CHECK(start_min>=0 AND end_min<=1440 AND start_min<end_min),
+  CHECK((break_start IS NULL AND break_end IS NULL) OR
+        (break_start>=start_min AND break_end<=end_min AND break_start<break_end))) STRICT;
+CREATE TABLE IF NOT EXISTS blocks(
+  id INTEGER PRIMARY KEY, pro_id INTEGER NOT NULL REFERENCES pros(id), day TEXT NOT NULL,
+  start_min INTEGER NOT NULL, end_min INTEGER NOT NULL, reason TEXT NOT NULL DEFAULT '',
+  CHECK(start_min>=0 AND end_min<=1440 AND start_min<end_min)) STRICT;
+CREATE TABLE IF NOT EXISTS appointments(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+  pro_id INTEGER NOT NULL REFERENCES pros(id), day TEXT NOT NULL,
+  start_min INTEGER NOT NULL, end_min INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'booked' CHECK(status IN('booked','done','cancelled','noshow')),
+  paid_cents INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
+  CHECK(start_min>=0 AND end_min<=1440 AND start_min<end_min)) STRICT;
+CREATE INDEX IF NOT EXISTS appt_pro_day ON appointments(pro_id,day);
+CREATE INDEX IF NOT EXISTS appt_user ON appointments(user_id,day);
+-- A garantia contra dois clientes no mesmo horario fica no banco.
+CREATE TRIGGER IF NOT EXISTS appt_no_overlap BEFORE INSERT ON appointments
+WHEN EXISTS(SELECT 1 FROM appointments a WHERE a.pro_id=NEW.pro_id AND a.day=NEW.day
+  AND a.status IN('booked','done') AND a.start_min<NEW.end_min AND a.end_min>NEW.start_min)
+BEGIN SELECT RAISE(ABORT,'slot_taken'); END;
+CREATE TABLE IF NOT EXISTS plans(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN('package','subscription')),
+  service_id INTEGER NOT NULL REFERENCES services(id), credits INTEGER NOT NULL CHECK(credits>0),
+  price_cents INTEGER NOT NULL CHECK(price_cents>=0), days INTEGER NOT NULL CHECK(days>0),
+  active INTEGER NOT NULL DEFAULT 1) STRICT;
+CREATE TABLE IF NOT EXISTS purchases(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), plan_id INTEGER NOT NULL REFERENCES plans(id),
+  name TEXT NOT NULL, kind TEXT NOT NULL, service_id INTEGER NOT NULL REFERENCES services(id),
+  credits INTEGER NOT NULL, price_cents INTEGER NOT NULL, days INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','active','cancelled')),
+  starts TEXT, expires TEXT, created INTEGER NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS purchase_user ON purchases(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS purchase_one_pending ON purchases(user_id,plan_id) WHERE status='pending';
+CREATE TABLE IF NOT EXISTS appointment_items(
+  id INTEGER PRIMARY KEY, appointment_id INTEGER NOT NULL REFERENCES appointments(id),
+  service_id INTEGER NOT NULL REFERENCES services(id), name TEXT NOT NULL, minutes INTEGER NOT NULL,
+  price_cents INTEGER NOT NULL, points INTEGER NOT NULL, covered_by INTEGER REFERENCES purchases(id)) STRICT;
+CREATE INDEX IF NOT EXISTS item_appt ON appointment_items(appointment_id);
+CREATE INDEX IF NOT EXISTS item_cover ON appointment_items(covered_by);
+CREATE TABLE IF NOT EXISTS rewards(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, cost INTEGER NOT NULL CHECK(cost>0),
+  active INTEGER NOT NULL DEFAULT 1) STRICT;
+CREATE TABLE IF NOT EXISTS redemptions(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), reward_id INTEGER NOT NULL REFERENCES rewards(id),
+  name TEXT NOT NULL, cost INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS points_ledger(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), delta INTEGER NOT NULL, reason TEXT NOT NULL,
+  appointment_id INTEGER UNIQUE REFERENCES appointments(id), redemption_id INTEGER UNIQUE REFERENCES redemptions(id),
+  created INTEGER NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS points_user ON points_ledger(user_id);
+CREATE TRIGGER IF NOT EXISTS points_never_negative BEFORE INSERT ON points_ledger
+WHEN NEW.delta<0 AND (SELECT COALESCE(SUM(delta),0) FROM points_ledger WHERE user_id=NEW.user_id)+NEW.delta<0
+BEGIN SELECT RAISE(ABORT,'not_enough_points'); END;
+`;
+
+function openDb(path) {
+  const raw = new DatabaseSync(path);
+  raw.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000;');
+  raw.exec(SCHEMA);
+  // Colunas acrescentadas depois da primeira versão.
+  const cols = raw.prepare('PRAGMA table_info(shop)').all().map(c => c.name);
+  for (const [c, d] of [['about', ''], ['amenities', '[]'], ['payments', '[]'], ['whatsapp', ''], ['instagram', '']])
+    if (!cols.includes(c)) raw.exec(`ALTER TABLE shop ADD COLUMN ${c} TEXT NOT NULL DEFAULT '${d}'`);
+  if (!raw.prepare('PRAGMA table_info(appointments)').all().some(c => c.name === 'confirmed'))
+    raw.exec('ALTER TABLE appointments ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0');
+  // Vazio: o agendamento segue os lembretes do perfil.
+  if (!raw.prepare('PRAGMA table_info(appointments)').all().some(c => c.name === 'reminders'))
+    raw.exec("ALTER TABLE appointments ADD COLUMN reminders TEXT NOT NULL DEFAULT ''");
+  const uc = raw.prepare('PRAGMA table_info(users)').all().map(c => c.name);
+  for (const [c, d] of [['birthday', "TEXT NOT NULL DEFAULT ''"], ['note', "TEXT NOT NULL DEFAULT ''"], ['fav_pro', 'INTEGER NOT NULL DEFAULT 0'], ['reminders', "TEXT NOT NULL DEFAULT '[10,30,120,1440]'"]])
+    if (!uc.includes(c)) raw.exec(`ALTER TABLE users ADD COLUMN ${c} ${d}`);
+  const cache = new Map();
+  const st = sql => { if (!cache.has(sql)) cache.set(sql, raw.prepare(sql)); return cache.get(sql); };
+  return {
+    all: (sql, ...p) => st(sql).all(...p),
+    get: (sql, ...p) => st(sql).get(...p),
+    run: (sql, ...p) => st(sql).run(...p),
+    tx(fn) {
+      raw.exec('BEGIN IMMEDIATE');
+      try { const r = fn(); raw.exec('COMMIT'); return r; }
+      catch (e) { raw.exec('ROLLBACK'); throw e; }
+    },
+    close: () => raw.close(),
+  };
+}
+
+
+const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
+const STEP = 15, HORIZON = 30, CANCEL_MIN = 120, MAX_OPEN = 5, SESSION_MS = 30 * 864e5;
+const REMIND = [10, 15, 30, 60, 120, 180, 1440, 2880]; // minutos antes do horário
+
+class Fail extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+const bad = msg => { throw new Fail(400, msg); };
+const text = (v, label, max = 80, min = 1) => {
+  if (typeof v !== 'string' || v.trim().length < min || v.trim().length > max) bad(`Confira o campo ${label}.`);
+  return v.trim();
+};
+const int = (v, label, min, max) => { if (!Number.isInteger(v) || v < min || v > max) bad(`Confira o campo ${label}.`); return v; };
+
+function createApp({ db, now = Date.now, demo = false, secure = false, live = null }) {
+  const tries = new Map();
+  const throttle = key => {
+    const t = now(), hit = tries.get(key);
+    if (!hit || hit.until < t) { if (tries.size > 5000) tries.clear(); tries.set(key, { n: 1, until: t + 9e5 }); return; }
+    if (++hit.n > 10) throw new Fail(429, 'Muitas tentativas. Espere 15 minutos e tente de novo.');
+  };
+  const today = () => local(now()).day;
+  const publicUser = u => ({ id: u.id, name: u.name, phone: u.phone, email: u.email, role: u.role, birthday: u.birthday, note: u.note, fav_pro: u.fav_pro, reminders: JSON.parse(u.reminders),
+    photo: db.get('SELECT v FROM user_photos WHERE user_id=?', u.id)?.v || null });
+  const jpeg = v => { const b = Buffer.from(typeof v === 'string' ? v : '', 'base64'); if (b.length < 100 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) bad('Envie uma foto em JPEG.'); return b; };
+  const sendJpeg = (c, row) => { if (!row) throw new Fail(404, 'Foto não encontrada.'); c.res.setHeader('Content-Type', 'image/jpeg'); c.res.setHeader('Cache-Control', 'private, max-age=86400'); return Buffer.from(row.bytes); };
+  const isEmail = v => { const e = text(v, 'e-mail', 160).toLowerCase(); if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) bad('Confira o e-mail.'); return e; };
+  const samePass = async c => { throttle('p' + c.user.id); if (!await checkPassword(String(c.body.current || '').slice(0, 200), c.user.pass)) throw new Fail(403, 'A senha atual não confere.'); };
+  const cookie = (v, age) => `sid=${v}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${secure ? '; Secure' : ''}`;
+  function login(c, user) {
+    const t = newToken();
+    db.run('DELETE FROM sessions WHERE expires<?', now());
+    db.run('INSERT INTO sessions VALUES(?,?,?)', sha(t), user.id, now() + SESSION_MS);
+    c.res.setHeader('Set-Cookie', cookie(t, SESSION_MS / 1000));
+    return { user: publicUser(user) };
+  }
+
+  function pickServices(ids) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 8) bad('Escolha de um a oito serviços.');
+    return ids.map(id => db.get('SELECT * FROM services WHERE id=? AND active=1', int(id, 'serviço', 1, 1e9)) || bad('Um dos serviços não está mais disponível.'));
+  }
+  const doers = id => db.all('SELECT sp.pro_id id FROM service_pros sp JOIN pros p ON p.id=sp.pro_id WHERE sp.service_id=? AND p.active=1', id).map(r => r.id);
+  const restricted = id => !!db.get('SELECT 1 FROM service_pros WHERE service_id=?', id);
+  const canDo = (pro, sv) => sv.every(s => !restricted(s.id) || doers(s.id).includes(pro));
+  const withPros = sv => { const all = db.all('SELECT id FROM pros WHERE active=1').map(p => p.id); return sv.map(s => ({ ...s, pros: restricted(s.id) ? doers(s.id) : all })); };
+  const photo = (kind, ref) => db.get('SELECT v FROM photos WHERE kind=? AND ref=?', kind, ref)?.v || null;
+  const shop = () => {
+    const s = db.get('SELECT * FROM shop WHERE id=1') || { name: '', address: '', phone: '', about: '', amenities: '[]', payments: '[]', whatsapp: '', instagram: '' };
+    return { ...s, amenities: JSON.parse(s.amenities), payments: JSON.parse(s.payments), cover: photo('cover', 1) };
+  };
+  const prosWithPhoto = () => db.all('SELECT id,name FROM pros WHERE active=1 ORDER BY name').map(p => ({ ...p, photo: photo('pro', p.id) }));
+  const week = () => db.all('SELECT weekday,MIN(start_min) start,MAX(end_min) end FROM hours h JOIN pros p ON p.id=h.pro_id WHERE p.active=1 GROUP BY weekday');
+  const subset = (v, all, label) => Array.isArray(v) && v.every(x => all.includes(x)) ? [...new Set(v)] : bad(`Confira ${label}.`);
+  const photoRef = c => c.kind === 'cover' && c.id === 1 || c.kind === 'pro' && db.get('SELECT 1 FROM pros WHERE id=? AND active=1', c.id) ? [c.kind, c.id] : (() => { throw new Fail(404, 'Foto não encontrada.'); })();
+  // Marcar todos equivale a não restringir: quem entrar na equipe depois também faz.
+  function linkPros(serviceId, ids) {
+    if (ids === undefined) return;
+    const all = db.all('SELECT id FROM pros WHERE active=1').map(p => p.id);
+    if (!Array.isArray(ids) || ids.some(i => !all.includes(i)) || (all.length && !ids.length)) bad('Escolha quem faz este serviço.');
+    db.run('DELETE FROM service_pros WHERE service_id=?', serviceId);
+    if (new Set(ids).size < all.length) for (const i of new Set(ids)) db.run('INSERT INTO service_pros VALUES(?,?)', serviceId, i);
+  }
+  function slots(proId, day, minutes) {
+    const n = local(now());
+    if (!validDay(day) || day < n.day || day > addDays(n.day, HORIZON)) return [];
+    const h = db.get('SELECT h.* FROM hours h JOIN pros p ON p.id=h.pro_id WHERE h.pro_id=? AND h.weekday=? AND p.active=1', proId, weekday(day));
+    if (!h) return [];
+    const busy = [
+      ...db.all("SELECT start_min s,end_min e FROM appointments WHERE pro_id=? AND day=? AND status IN('booked','done')", proId, day),
+      ...db.all('SELECT start_min s,end_min e FROM blocks WHERE pro_id=? AND day=?', proId, day)];
+    if (h.break_start !== null) busy.push({ s: h.break_start, e: h.break_end });
+    const out = [];
+    for (let s = h.start_min; s + minutes <= h.end_min; s += STEP)
+      if ((day > n.day || s > n.min) && !busy.some(b => b.s < s + minutes && b.e > s)) out.push(s);
+    return out;
+  }
+  const withItems = rows => rows.map(a => ({ ...a, items: db.all('SELECT name,minutes,price_cents,points,covered_by FROM appointment_items WHERE appointment_id=? ORDER BY id', a.id) }));
+  const balance = uid => db.get('SELECT COALESCE(SUM(delta),0) n FROM points_ledger WHERE user_id=?', uid).n;
+  const purchasesOf = uid => db.all(`SELECT p.*, s.name service, p.credits-(SELECT COUNT(*) FROM appointment_items i WHERE i.covered_by=p.id) remaining
+    FROM purchases p JOIN services s ON s.id=p.service_id WHERE p.user_id=? AND p.status<>'cancelled' ORDER BY p.id DESC`, uid);
+  const mine = c => db.get('SELECT * FROM appointments WHERE id=? AND user_id=?', c.id, c.user.id) || (() => { throw new Fail(404, 'Agendamento não encontrado.'); })();
+  const changed = (r, msg) => { if (!r.changes) throw new Fail(409, msg); return { ok: true }; };
+
+  const profile = b => ({ name: text(b.name, 'nome', 80, 2), phone: (() => {
+    const d = String(b.phone || '').replace(/\D/g, ''); if (d.length < 10 || d.length > 13) bad('Informe o celular com DDD.'); return d; })() });
+  const password = p => { if (typeof p !== 'string' || p.length < 8 || p.length > 200) bad('A senha precisa ter pelo menos 8 caracteres.'); return p; };
+
+  // Cadastros editáveis pelo dono. As colunas são fixas aqui, nunca vêm do pedido.
+  const catalog = {
+    services: b => ({ name: text(b.name, 'nome'), minutes: int(b.minutes, 'duração', 5, 480), price_cents: int(b.price_cents, 'preço', 0, 1e7), points: int(b.points, 'pontos', 0, 1e5) }),
+    pros: b => ({ name: text(b.name, 'nome') }),
+    plans: b => ({ name: text(b.name, 'nome'), kind: ['package', 'subscription'].includes(b.kind) ? b.kind : bad('Escolha pacote ou assinatura.'),
+      service_id: db.get('SELECT id FROM services WHERE id=?', int(b.service_id, 'serviço', 1, 1e9))?.id ?? bad('Escolha o serviço.'),
+      credits: int(b.credits, 'usos', 1, 100), price_cents: int(b.price_cents, 'preço', 0, 1e7), days: int(b.days, 'validade', 1, 730) }),
+    products: b => ({ name: text(b.name, 'nome'), price_cents: int(b.price_cents, 'preço', 0, 1e7) }),
+    rewards: b => ({ name: text(b.name, 'nome'), cost: int(b.cost, 'pontos', 1, 1e6) }),
+  };
+
+  const R = {
+    'GET /api/config': [null, () => ({ demo, live: !!live, today: today(), horizon: HORIZON, cancelMinutes: CANCEL_MIN })],
+    'GET /api/session': [null, c => ({ user: c.user ? publicUser(c.user) : null })],
+    'POST /api/signup': [null, async c => {
+      throttle('s' + c.ip);
+      const p = profile(c.body), email = text(c.body.email, 'e-mail', 160).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) bad('Confira o e-mail.');
+      const pass = await hashPassword(password(c.body.password));
+      if (db.get('SELECT 1 FROM users WHERE email=?', email)) throw new Fail(409, 'Este e-mail já tem conta. Entre com ele.');
+      const id = Number(db.run("INSERT INTO users(name,phone,email,pass,created) VALUES(?,?,?,?,?)", p.name, p.phone, email, pass, now()).lastInsertRowid);
+      return login(c, db.get('SELECT * FROM users WHERE id=?', id));
+    }],
+    'POST /api/login': [null, async c => {
+      const email = String(c.body.email || '').trim().toLowerCase().slice(0, 160), key = 'l' + c.ip + email;
+      throttle(key);
+      const u = db.get('SELECT * FROM users WHERE email=?', email);
+      const ok = await checkPassword(String(c.body.password || '').slice(0, 200), u?.pass || DUMMY);
+      if (!u || !ok) throw new Fail(401, 'E-mail ou senha não conferem.');
+      tries.delete(key);
+      return login(c, u);
+    }],
+    'POST /api/logout': [null, c => { if (c.token) db.run('DELETE FROM sessions WHERE token_hash=?', sha(c.token)); c.res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true }; }],
+    'PUT /api/me': ['any', c => {
+      const p = profile(c.body), day = c.body.birthday ?? c.user.birthday, note = text(c.body.note ?? c.user.note, 'observações', 300, 0);
+      if (day && (!validDay(day) || day < '1900-01-01' || day > today())) bad('Confira a data de nascimento.');
+      db.run('UPDATE users SET name=?,phone=?,birthday=?,note=? WHERE id=?', p.name, p.phone, day, note, c.user.id); return { ok: true };
+    }],
+    'PUT /api/me/prefs': ['any', c => {
+      const b = c.body, fav = b.fav_pro === undefined ? c.user.fav_pro : int(b.fav_pro, 'profissional', 0, 1e9);
+      if (fav && !db.get('SELECT 1 FROM pros WHERE id=? AND active=1', fav)) bad('Este profissional não está mais disponível.');
+      const rem = b.reminders === undefined ? c.user.reminders : JSON.stringify(subset(b.reminders, REMIND, 'os lembretes'));
+      db.run('UPDATE users SET fav_pro=?,reminders=? WHERE id=?', fav, rem, c.user.id); return { ok: true };
+    }],
+    'PUT /api/me/email': ['any', async c => {
+      const email = isEmail(c.body.email); await samePass(c);
+      if (db.get('SELECT 1 FROM users WHERE email=? AND id<>?', email, c.user.id)) throw new Fail(409, 'Este e-mail já é usado em outra conta.');
+      db.run('UPDATE users SET email=? WHERE id=?', email, c.user.id); return { ok: true };
+    }],
+    'GET /api/me/photo': ['any', c => sendJpeg(c, db.get('SELECT bytes FROM user_photos WHERE user_id=?', c.user.id))],
+    'PUT /api/me/photo': ['any', c => { db.run('INSERT INTO user_photos VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET bytes=excluded.bytes,v=excluded.v', c.user.id, jpeg(c.body.data), now()); return { ok: true }; }, 2e6],
+    'DELETE /api/me/photo': ['any', c => { db.run('DELETE FROM user_photos WHERE user_id=?', c.user.id); return { ok: true }; }],
+    'GET /api/admin/client-photo/:id': ['admin', c => sendJpeg(c, db.get('SELECT bytes FROM user_photos WHERE user_id=?', c.id))],
+    'POST /api/me/logout-others': ['any', c => { db.run('DELETE FROM sessions WHERE user_id=? AND token_hash<>?', c.user.id, sha(c.token)); return { ok: true }; }],
+    // Apaga os dados pessoais. Os atendimentos ficam sem nome, para o caixa da barbearia continuar certo.
+    'POST /api/me/delete': ['client', async c => {
+      await samePass(c); const id = c.user.id, pass = await hashPassword(newToken());
+      db.tx(() => {
+        db.run("UPDATE appointments SET status='cancelled' WHERE user_id=? AND status='booked'", id);
+        db.run("UPDATE purchases SET status='cancelled' WHERE user_id=? AND status='pending'", id);
+        db.run('DELETE FROM user_photos WHERE user_id=?', id); db.run('DELETE FROM sessions WHERE user_id=?', id);
+        db.run("UPDATE users SET name='Conta excluída',phone='',email=?,pass=?,birthday='',note='',fav_pro=0 WHERE id=?", `excluida-${id}@conta.invalid`, pass, id);
+      });
+      c.res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true };
+    }],
+    'PUT /api/me/password': ['any', async c => {
+      throttle('p' + c.user.id);
+      if (!await checkPassword(String(c.body.current || '').slice(0, 200), c.user.pass)) throw new Fail(403, 'A senha atual não confere.');
+      const h = await hashPassword(password(c.body.password));
+      db.tx(() => { db.run('UPDATE users SET pass=? WHERE id=?', h, c.user.id); db.run('DELETE FROM sessions WHERE user_id=? AND token_hash<>?', c.user.id, sha(c.token)); });
+      return { ok: true };
+    }],
+    'GET /api/catalog': ['any', () => ({
+      shop: shop(), services: withPros(db.all('SELECT * FROM services WHERE active=1 ORDER BY name')), pros: prosWithPhoto(), week: week(), now: local(now()),
+      products: db.all('SELECT * FROM products WHERE active=1 ORDER BY name'),
+      plans: db.all('SELECT p.*,s.name service FROM plans p JOIN services s ON s.id=p.service_id WHERE p.active=1 ORDER BY p.price_cents'),
+      rewards: db.all('SELECT * FROM rewards WHERE active=1 ORDER BY cost') })],
+    'GET /api/slots': ['any', c => {
+      const sv = pickServices((c.q.get('services') || '').split(',').map(Number));
+      const pro = Number(c.q.get('pro'));
+      return { slots: canDo(pro, sv) ? slots(pro, c.q.get('day'), sv.reduce((n, s) => n + s.minutes, 0)) : [] };
+    }],
+    'GET /api/overview': ['client', c => {
+      const appts = withItems(db.all('SELECT a.*,p.name pro FROM appointments a JOIN pros p ON p.id=a.pro_id WHERE user_id=? ORDER BY day DESC,start_min DESC LIMIT 200', c.user.id));
+      const n = local(now());
+      for (const a of appts) a.reminders = JSON.parse(a.reminders || c.user.reminders);
+      for (const a of appts) a.starts_in = (Date.parse(a.day) - Date.parse(n.day)) / 6e4 + a.start_min - n.min;
+      for (const a of appts) a.upcoming = a.status === 'booked' && (a.day > n.day || (a.day === n.day && a.end_min > n.min));
+      const visits = db.all("SELECT substr(day,1,7) month,SUM(paid_cents) cents FROM appointments WHERE user_id=? AND status='done' GROUP BY 1", c.user.id);
+      const plans = db.all("SELECT substr(starts,1,7) month,SUM(price_cents) cents FROM purchases WHERE user_id=? AND status='active' GROUP BY 1", c.user.id);
+      const m = {}; for (const r of visits) (m[r.month] ??= { visits: 0, plans: 0 }).visits += r.cents; for (const r of plans) (m[r.month] ??= { visits: 0, plans: 0 }).plans += r.cents;
+      return { appointments: appts, points: balance(c.user.id), purchases: purchasesOf(c.user.id),
+        ledger: db.all('SELECT delta,reason,created FROM points_ledger WHERE user_id=? ORDER BY id DESC LIMIT 50', c.user.id),
+        redemptions: db.all('SELECT * FROM redemptions WHERE user_id=? ORDER BY id DESC LIMIT 20', c.user.id),
+        spending: Object.entries(m).sort((a, b) => b[0].localeCompare(a[0])).map(([month, v]) => ({ month, ...v })) };
+    }],
+    'POST /api/appointments': ['client', c => {
+      const sv = pickServices(c.body.services), pro = int(c.body.pro, 'profissional', 1, 1e9), start = int(c.body.start, 'horário', 0, 1439), day = c.body.day;
+      const mins = sv.reduce((n, s) => n + s.minutes, 0), rem = c.body.reminders === undefined ? '' : JSON.stringify(subset(c.body.reminders, REMIND, 'os lembretes'));
+      return db.tx(() => {
+        if (!canDo(pro, sv)) throw new Fail(409, 'Este profissional não faz um dos serviços escolhidos.');
+        if (!slots(pro, day, mins).includes(start)) throw new Fail(409, 'Este horário acabou de ser ocupado. Escolha outro.');
+        if (db.get("SELECT COUNT(*) n FROM appointments WHERE user_id=? AND status='booked' AND day>=?", c.user.id, today()).n >= MAX_OPEN) throw new Fail(409, `Você já tem ${MAX_OPEN} horários marcados.`);
+        const id = Number(db.run('INSERT INTO appointments(user_id,pro_id,day,start_min,end_min,created,reminders) VALUES(?,?,?,?,?,?,?)', c.user.id, pro, day, start, start + mins, now(), rem).lastInsertRowid);
+        for (const s of sv) db.run('INSERT INTO appointment_items(appointment_id,service_id,name,minutes,price_cents,points) VALUES(?,?,?,?,?,?)', id, s.id, s.name, s.minutes, s.price_cents, s.points);
+        return { id };
+      });
+    }],
+    'PUT /api/appointments/:id/reminders': ['client', c => changed(db.run("UPDATE appointments SET reminders=? WHERE id=? AND status='booked'", JSON.stringify(subset(c.body.reminders, REMIND, 'os lembretes')), mine(c).id), 'Este agendamento não está mais marcado.')],
+    'POST /api/appointments/:id/confirm': ['client', c => {
+      const a = mine(c), n = local(now());
+      if (a.day < n.day || (a.day === n.day && a.end_min <= n.min)) throw new Fail(409, 'Este horário já passou.');
+      return changed(db.run("UPDATE appointments SET confirmed=1 WHERE id=? AND status='booked'", a.id), 'Este agendamento não está mais marcado.');
+    }],
+    // O dono marca quando o cliente confirma por telefone.
+    'POST /api/admin/confirm/:id': ['admin', c => changed(db.run("UPDATE appointments SET confirmed=1 WHERE id=? AND status='booked'", c.id), 'Este agendamento não está mais marcado.')],
+    'POST /api/appointments/:id/cancel': ['client', c => {
+      const a = mine(c);
+      if (toUtc(a.day, a.start_min) - now() < CANCEL_MIN * 6e4) throw new Fail(409, 'Faltam menos de 2 horas. Ligue para a barbearia para cancelar.');
+      return changed(db.run("UPDATE appointments SET status='cancelled' WHERE id=? AND status='booked'", a.id), 'Este agendamento não pode mais ser cancelado.');
+    }],
+    'GET /api/appointments/:id/ics': ['client', c => {
+      const a = withItems([mine(c)])[0];
+      if (a.status !== 'booked') throw new Fail(409, 'Este agendamento não está mais ativo.');
+      const t = ms => new Date(ms).toISOString().replace(/[-:]|\.\d+/g, ''), e = s => s.replace(/[\\;,]/g, '\\$&').replace(/[\r\n]+/g, ' ');
+      const pro = db.get('SELECT name FROM pros WHERE id=?', a.pro_id).name;
+      c.res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+      c.res.setHeader('Content-Disposition', 'attachment; filename="agendamento.ics"');
+      return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Cadeira Livre//PT-BR', 'BEGIN:VEVENT', `UID:${a.id}@cadeira-livre`, `DTSTAMP:${t(now())}`,
+        `DTSTART:${t(toUtc(a.day, a.start_min))}`, `DTEND:${t(toUtc(a.day, a.end_min))}`, `SUMMARY:Barbearia com ${e(pro)}`, `DESCRIPTION:${e(a.items.map(i => i.name).join(' + '))}`,
+        ...JSON.parse(a.reminders || c.user.reminders).map(m => m % 60 ? `-PT${m}M` : `-PT${m / 60}H`).flatMap(t => ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Seu horário na barbearia', 'TRIGGER:' + t, 'END:VALARM']), 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    }],
+    'POST /api/plans/:id/request': ['client', c => {
+      const p = db.get('SELECT * FROM plans WHERE id=? AND active=1', c.id) || bad('Este plano não está mais à venda.');
+      if (db.get("SELECT 1 FROM purchases WHERE user_id=? AND plan_id=? AND status='pending'", c.user.id, p.id)) throw new Fail(409, 'Você já pediu este plano. Pague na barbearia para ativar.');
+      db.run('INSERT INTO purchases(user_id,plan_id,name,kind,service_id,credits,price_cents,days,created) VALUES(?,?,?,?,?,?,?,?,?)', c.user.id, p.id, p.name, p.kind, p.service_id, p.credits, p.price_cents, p.days, now());
+      return { ok: true };
+    }],
+    'POST /api/rewards/:id/redeem': ['client', c => db.tx(() => {
+      const r = db.get('SELECT * FROM rewards WHERE id=? AND active=1', c.id) || bad('Este prêmio não está mais disponível.');
+      const id = Number(db.run('INSERT INTO redemptions(user_id,reward_id,name,cost,created) VALUES(?,?,?,?,?)', c.user.id, r.id, r.name, r.cost, now()).lastInsertRowid);
+      db.run('INSERT INTO points_ledger(user_id,delta,reason,redemption_id,created) VALUES(?,?,?,?,?)', c.user.id, -r.cost, 'Troca: ' + r.name, id, now());
+      return { ok: true };
+    })],
+
+    'GET /api/admin/day': ['admin', c => {
+      const day = c.q.get('day') || today(); if (!validDay(day)) bad('Data inválida.');
+      return { day, today: today(), pros: db.all('SELECT id,name FROM pros WHERE active=1 ORDER BY name'),
+        appointments: withItems(db.all("SELECT a.*,p.name pro,u.name client,u.phone,u.note,u.birthday,(SELECT v FROM user_photos f WHERE f.user_id=u.id) photo FROM appointments a JOIN pros p ON p.id=a.pro_id JOIN users u ON u.id=a.user_id WHERE day=? AND status<>'cancelled' ORDER BY start_min,p.name", day)),
+        blocks: db.all('SELECT b.*,p.name pro FROM blocks b JOIN pros p ON p.id=b.pro_id WHERE day=? ORDER BY start_min', day) };
+    }],
+    'POST /api/admin/appointments/:id/:action': ['admin', c => {
+      const to = { complete: 'done', noshow: 'noshow', cancel: 'cancelled' }[c.action]; if (!to) throw new Fail(404, 'Ação desconhecida.');
+      return db.tx(() => {
+        const a = db.get('SELECT * FROM appointments WHERE id=?', c.id); if (!a) throw new Fail(404, 'Agendamento não encontrado.');
+        if (to !== 'cancelled' && a.day > today()) throw new Fail(409, 'Este atendimento ainda não aconteceu.');
+        changed(db.run("UPDATE appointments SET status=? WHERE id=? AND status='booked'", to, a.id), 'Este atendimento já foi encerrado.');
+        if (to !== 'done') return { ok: true };
+        let paid = 0, points = 0;
+        for (const i of db.all('SELECT * FROM appointment_items WHERE appointment_id=?', a.id)) {
+          const cover = db.get(`SELECT id FROM purchases p WHERE user_id=? AND service_id=? AND status='active' AND starts<=? AND expires>=?
+            AND credits>(SELECT COUNT(*) FROM appointment_items x WHERE x.covered_by=p.id) ORDER BY expires,id LIMIT 1`, a.user_id, i.service_id, a.day, a.day);
+          if (cover) db.run('UPDATE appointment_items SET covered_by=? WHERE id=?', cover.id, i.id); else paid += i.price_cents;
+          points += i.points;
+        }
+        db.run('UPDATE appointments SET paid_cents=? WHERE id=?', paid, a.id);
+        if (points) db.run('INSERT INTO points_ledger(user_id,delta,reason,appointment_id,created) VALUES(?,?,?,?,?)', a.user_id, points, 'Atendimento', a.id, now());
+        return { paid_cents: paid, points };
+      });
+    }],
+    'GET /api/admin/counter': ['admin', () => ({
+      purchases: db.all("SELECT p.*,u.name client,u.phone FROM purchases p JOIN users u ON u.id=p.user_id WHERE p.status='pending' ORDER BY p.id"),
+      redemptions: db.all('SELECT r.*,u.name client,u.phone FROM redemptions r JOIN users u ON u.id=r.user_id WHERE delivered=0 ORDER BY r.id') })],
+    'POST /api/admin/purchases/:id/:action': ['admin', c => {
+      if (c.action === 'cancel') return changed(db.run("UPDATE purchases SET status='cancelled' WHERE id=? AND status='pending'", c.id), 'Este pedido já foi tratado.');
+      if (c.action !== 'confirm') throw new Fail(404, 'Ação desconhecida.');
+      const p = db.get('SELECT days FROM purchases WHERE id=?', c.id); if (!p) throw new Fail(404, 'Pedido não encontrado.');
+      return changed(db.run("UPDATE purchases SET status='active',starts=?,expires=? WHERE id=? AND status='pending'", today(), addDays(today(), p.days - 1), c.id), 'Este pedido já foi tratado.');
+    }],
+    'POST /api/admin/redemptions/:id/deliver': ['admin', c => changed(db.run('UPDATE redemptions SET delivered=1 WHERE id=? AND delivered=0', c.id), 'Este prêmio já foi entregue.')],
+    'GET /api/admin/setup': ['admin', () => ({
+      shop: shop(), services: withPros(db.all('SELECT * FROM services WHERE active=1 ORDER BY name')), pros: prosWithPhoto(), products: db.all('SELECT * FROM products WHERE active=1 ORDER BY name'), hours: db.all('SELECT * FROM hours'),
+      plans: db.all('SELECT p.*,s.name service FROM plans p JOIN services s ON s.id=p.service_id WHERE p.active=1 ORDER BY p.name'), rewards: db.all('SELECT * FROM rewards WHERE active=1 ORDER BY cost'),
+      blocks: db.all('SELECT b.*,p.name pro FROM blocks b JOIN pros p ON p.id=b.pro_id WHERE day>=? ORDER BY day,start_min', today()) })],
+    'GET /api/photo/:kind/:id': ['any', c => {
+      const p = db.get('SELECT bytes FROM photos WHERE kind=? AND ref=?', c.kind, c.id); if (!p) throw new Fail(404, 'Foto não encontrada.');
+      c.res.setHeader('Content-Type', 'image/jpeg'); c.res.setHeader('Cache-Control', 'private, max-age=86400');
+      return Buffer.from(p.bytes);
+    }],
+    // O navegador do dono já envia a foto reduzida, em JPEG.
+    'PUT /api/admin/photo/:kind/:id': ['admin', c => {
+      const ref = photoRef(c), b = Buffer.from(typeof c.body.data === 'string' ? c.body.data : '', 'base64');
+      if (b.length < 100 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) bad('Envie uma foto em JPEG.');
+      db.run('INSERT INTO photos VALUES(?,?,?,?) ON CONFLICT(kind,ref) DO UPDATE SET bytes=excluded.bytes,v=excluded.v', ...ref, b, now());
+      return { ok: true };
+    }, 2e6],
+    'DELETE /api/admin/photo/:kind/:id': ['admin', c => { db.run('DELETE FROM photos WHERE kind=? AND ref=?', ...photoRef(c)); return { ok: true }; }],
+    'PUT /api/admin/shop': ['admin', c => {
+      const b = c.body, wa = String(b.whatsapp || '').replace(/\D/g, ''), ig = String(b.instagram || '').trim().replace(/^@/, '');
+      if (wa && (wa.length < 10 || wa.length > 13)) bad('Informe o WhatsApp com DDD.');
+      if (ig && !/^[A-Za-z0-9._]{1,30}$/.test(ig)) bad('No Instagram, informe só o nome do perfil.');
+      const v = { name: text(b.name, 'nome'), address: text(b.address, 'endereço', 200), phone: text(b.phone, 'telefone', 30), about: text(b.about ?? '', 'sobre', 600, 0),
+        amenities: JSON.stringify(subset(b.amenities ?? [], ['wifi', 'ar', 'cafe', 'estacionamento', 'acessivel', 'criancas'], 'as comodidades')),
+        payments: JSON.stringify(subset(b.payments ?? [], ['pix', 'dinheiro', 'credito', 'debito'], 'as formas de pagamento')), whatsapp: wa, instagram: ig };
+      const k = Object.keys(v);
+      db.run(`INSERT INTO shop(id,${k}) VALUES(1,${k.map(() => '?')}) ON CONFLICT(id) DO UPDATE SET ${k.map(x => `${x}=excluded.${x}`)}`, ...Object.values(v));
+      return { ok: true };
+    }],
+    'PUT /api/admin/pros/:id/hours': ['admin', c => {
+      if (!Array.isArray(c.body.hours) || c.body.hours.length > 7) bad('Confira os horários.');
+      if (!db.get('SELECT 1 FROM pros WHERE id=?', c.id)) throw new Fail(404, 'Profissional não encontrado.');
+      const rows = c.body.hours.map(h => {
+        const d = int(h.weekday, 'dia', 0, 6), s = int(h.start, 'abertura', 0, 1439), e = int(h.end, 'fechamento', 1, 1440);
+        const has = h.breakStart != null || h.breakEnd != null;
+        const bs = has ? int(h.breakStart, 'pausa', 0, 1439) : null, be = has ? int(h.breakEnd, 'pausa', 1, 1440) : null;
+        if (s >= e || (has && (bs < s || be > e || bs >= be))) bad('A pausa precisa ficar dentro do expediente, e o fim depois do início.');
+        return [d, s, e, bs, be];
+      });
+      if (new Set(rows.map(r => r[0])).size !== rows.length) bad('Há um dia repetido.');
+      db.tx(() => { db.run('DELETE FROM hours WHERE pro_id=?', c.id); for (const r of rows) db.run('INSERT INTO hours VALUES(?,?,?,?,?,?)', c.id, ...r); });
+      return { ok: true };
+    }],
+    'POST /api/admin/blocks': ['admin', c => {
+      const b = c.body, pro = int(b.pro, 'profissional', 1, 1e9), s = int(b.start, 'início', 0, 1439), e = int(b.end, 'fim', 1, 1440);
+      if (!validDay(b.day) || b.day < today()) bad('Escolha uma data de hoje em diante.'); if (s >= e) bad('O fim precisa ser depois do início.');
+      const reason = b.reason ? text(b.reason, 'motivo') : '';
+      return db.tx(() => {
+        if (!db.get('SELECT 1 FROM pros WHERE id=? AND active=1', pro)) bad('Escolha o profissional.');
+        const n = db.get("SELECT COUNT(*) n FROM appointments WHERE pro_id=? AND day=? AND status='booked' AND start_min<? AND end_min>?", pro, b.day, e, s).n;
+        if (n) throw new Fail(409, `Há ${n} cliente(s) marcado(s) nesse período. Cancele antes de bloquear.`);
+        db.run('INSERT INTO blocks(pro_id,day,start_min,end_min,reason) VALUES(?,?,?,?,?)', pro, b.day, s, e, reason);
+        return { ok: true };
+      });
+    }],
+    'DELETE /api/admin/blocks/:id': ['admin', c => { db.run('DELETE FROM blocks WHERE id=?', c.id); return { ok: true }; }],
+    'POST /api/admin/:kind': ['admin', c => {
+      const make = Object.hasOwn(catalog, c.kind) && catalog[c.kind]; if (!make) throw new Fail(404, 'Página não encontrada.');
+      const v = make(c.body), k = Object.keys(v);
+      return db.tx(() => {
+        const id = Number(db.run(`INSERT INTO ${c.kind}(${k}) VALUES(${k.map(() => '?')})`, ...Object.values(v)).lastInsertRowid);
+        if (c.kind === 'services') linkPros(id, c.body.pros);
+        return { id };
+      });
+    }],
+    'PUT /api/admin/:kind/:id': ['admin', c => {
+      const make = Object.hasOwn(catalog, c.kind) && catalog[c.kind]; if (!make) throw new Fail(404, 'Página não encontrada.');
+      const v = make(c.body), k = Object.keys(v);
+      return db.tx(() => {
+        const r = changed(db.run(`UPDATE ${c.kind} SET ${k.map(x => x + '=?')} WHERE id=?`, ...Object.values(v), c.id), 'Item não encontrado.');
+        if (c.kind === 'services') linkPros(c.id, c.body.pros);
+        return r;
+      });
+    }],
+    'DELETE /api/admin/:kind/:id': ['admin', c => {
+      if (!Object.hasOwn(catalog, c.kind)) throw new Fail(404, 'Página não encontrada.');
+      if (c.kind === 'pros' && db.get("SELECT 1 FROM appointments WHERE pro_id=? AND status='booked' AND day>=?", c.id, today())) throw new Fail(409, 'Este profissional ainda tem clientes marcados.');
+      return changed(db.run(`UPDATE ${c.kind} SET active=0 WHERE id=?`, c.id), 'Item não encontrado.');
+    }],
+  };
+  // Atalho de entrada só no modo demonstração, que atende apenas este computador.
+  if (demo) R['POST /api/demo-login'] = [null, c => login(c, db.get('SELECT * FROM users WHERE role=? ORDER BY id LIMIT 1', c.body.role === 'admin' ? 'admin' : 'client'))];
+
+  const routes = Object.entries(R).map(([k, [role, fn, max = 65536]]) => {
+    const [method, path] = k.split(' ');
+    return { method, role, fn, max, re: new RegExp('^' + path.replace(/:id/g, '(?<id>\\d{1,15})').replace(/:(action|kind)/g, '(?<$1>[a-z]+)') + '$') };
+  });
+
+  async function readBody(req, max) {
+    if (!/^application\/json\b/.test(req.headers['content-type'] || '')) throw new Fail(415, 'Formato não aceito.');
+    let size = 0; const parts = [];
+    for await (const p of req) { if ((size += p.length) > max) throw new Fail(413, 'Pedido grande demais.'); parts.push(p); }
+    try { const v = JSON.parse(Buffer.concat(parts).toString() || '{}'); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch {}
+    return bad('Pedido inválido.');
+  }
+
+  return http.createServer(async (req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    const json = (s, o) => { res.statusCode = s; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(o)); };
+    try {
+      const url = new URL(req.url, 'http://x');
+      if (!url.pathname.startsWith('/api/')) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') throw new Fail(405, 'Método não aceito.');
+        let rel; try { rel = decodeURIComponent(url.pathname); } catch { return bad('Endereço inválido.'); }
+        const file = normalize(join(PUBLIC, rel === '/' ? 'index.html' : rel));
+        if (!file.startsWith(PUBLIC + sep) || !TYPES[extname(file)]) throw new Fail(404, 'Página não encontrada.');
+        const data = await readFile(file).catch(() => { throw new Fail(404, 'Página não encontrada.'); });
+        res.setHeader('Content-Type', TYPES[extname(file)]); res.setHeader('Cache-Control', 'no-cache');
+        return res.end(data);
+      }
+      if (live && req.method === 'GET' && url.pathname === '/api/live') return live.join(req, res);
+      let m; const route = routes.find(r => r.method === req.method && (m = r.re.exec(url.pathname)));
+      if (!route) throw new Fail(404, 'Página não encontrada.');
+      const token = /(?:^|;\s*)sid=([\w-]+)/.exec(req.headers.cookie || '')?.[1];
+      const user = token ? db.get('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?', sha(token), now()) : null;
+      if (route.role && !user) throw new Fail(401, 'Entre na sua conta para continuar.');
+      if (route.role && route.role !== 'any' && user.role !== route.role) throw new Fail(403, 'Sua conta não tem acesso a esta área.');
+      const g = m.groups || {};
+      const c = { res, user, token, q: url.searchParams, ip: (process.env.PROXY === '1' && req.headers['x-forwarded-for']?.split(',').pop().trim()) || req.socket.remoteAddress, id: Number(g.id), action: g.action, kind: g.kind, body: req.method === 'GET' ? {} : await readBody(req, route.max) };
+      const out = await route.fn(c);
+      if (typeof out === 'string' || Buffer.isBuffer(out)) return res.end(out);
+      json(200, out);
+      if (live && req.method !== 'GET') live.dataChanged();
+    } catch (e) {
+      if (e instanceof Fail) return json(e.status, { error: e.message });
+      if (/slot_taken/.test(e.message)) return json(409, { error: 'Este horário acabou de ser ocupado. Escolha outro.' });
+      if (/not_enough_points/.test(e.message)) return json(409, { error: 'Você ainda não tem pontos suficientes.' });
+      if (/UNIQUE constraint/.test(e.message)) return json(409, { error: 'Este registro já existe.' });
+      console.error(e); json(500, { error: 'Algo falhou no servidor. Tente de novo.' });
+    }
+  });
+}
+
+// Dados fictícios do modo demonstração. As senhas são aleatórias: a entrada é pelos botões da tela.
+
+function seedCatalog(db) {
+  const s = (...v) => Number(db.run('INSERT INTO services(name,minutes,price_cents,points) VALUES(?,?,?,?)', ...v).lastInsertRowid);
+  const corte = s('Corte', 40, 5000, 50), barba = s('Barba', 30, 3500, 35);
+  s('Sobrancelha', 15, 1500, 15); s('Pezinho', 15, 2000, 20);
+  const pros = ['Davi', 'Marlon', 'Otávio'].map(n => Number(db.run('INSERT INTO pros(name) VALUES(?)', n).lastInsertRowid));
+  for (const p of pros) for (let d = 1; d <= 6; d++) db.run('INSERT INTO hours VALUES(?,?,?,?,?,?)', p, d, 540, d === 6 ? 1020 : 1200, 720, 780);
+  const plan = (...v) => db.run('INSERT INTO plans(name,kind,service_id,credits,price_cents,days) VALUES(?,?,?,?,?,?)', ...v);
+  plan('Corte da semana', 'subscription', corte, 4, 16000, 30); plan('Cinco barbas', 'package', barba, 5, 15000, 120);
+  for (const r of [['Café e água por conta da casa', 60], ['Sobrancelha grátis', 180], ['Corte grátis', 500]]) db.run('INSERT INTO rewards(name,cost) VALUES(?,?)', ...r);
+  db.run('INSERT INTO shop(id,name,address,phone,about,amenities,payments) VALUES(1,?,?,?,?,?,?)', 'Cadeira Livre', 'Rua de Exemplo, 100, São Paulo', '(11) 0000-0000',
+    'Corte e barba com hora marcada.', JSON.stringify(['wifi', 'cafe', 'ar']), JSON.stringify(['pix', 'dinheiro', 'credito', 'debito']));
+  for (const p of [['Pomada modeladora', 3900], ['Óleo para barba', 4500]]) db.run('INSERT INTO products(name,price_cents) VALUES(?,?)', ...p);
+  return { corte, barba, pros };
+}
+async function seedDemo(db, now = Date.now()) {
+  const pw = () => hashPassword(randomBytes(18).toString('hex'));
+  const add = async (n, e, r) => Number(db.run('INSERT INTO users(name,phone,email,pass,role,created) VALUES(?,?,?,?,?,?)', n, '11900000000', e, await pw(), r, now).lastInsertRowid);
+  await add('Dono da barbearia', 'dono@exemplo.test', 'admin');
+  const u = await add('Caio Exemplo', 'caio@exemplo.test', 'client');
+  const { corte, pros } = seedCatalog(db);
+  const day = local(now).day;
+  for (const back of [47, 26, 9]) {
+    let d = addDays(day, -back); if (weekday(d) === 0) d = addDays(d, -1);
+    const id = Number(db.run("INSERT INTO appointments(user_id,pro_id,day,start_min,end_min,status,paid_cents,created) VALUES(?,?,?,600,640,'done',5000,?)", u, pros[0], d, now).lastInsertRowid);
+    db.run("INSERT INTO appointment_items(appointment_id,service_id,name,minutes,price_cents,points) VALUES(?,?,'Corte',40,5000,50)", id, corte);
+    db.run("INSERT INTO points_ledger(user_id,delta,reason,appointment_id,created) VALUES(?,50,'Atendimento',?,?)", u, id, now - back * 864e5);
+  }
+}
+
+// Liga as telas ao servidor que roda no aparelho. Nada do que a pessoa digita sai daqui.
+const store = await new Promise((ok, no) => { const r = indexedDB.open('cadeira-livre', 1); r.onupgradeneeded = () => r.result.createObjectStore('banco'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+const io = (mode, fn) => new Promise((ok, no) => { const t = store.transaction('banco', mode), r = fn(t.objectStore('banco')); t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => no(t.error); });
+const save = () => { const b = base.bytes(); return io('readwrite', s => s.put(b, 'dados')); };
+let handler;
+async function open() {
+  SQL ??= await initSqlJs({ locateFile: f => './' + f });
+  const old = await io('readonly', s => s.get('dados')), db = openDb(old);
+  if (!db.get('SELECT 1 FROM users')) { await seedDemo(db); await save(); }
+  handler = createApp({ db, demo: true });
+}
+async function call(path, { method = 'GET', headers = {}, body } = {}) {
+  if (!handler) await open();
+  const low = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])), out = {}, sid = localStorage.getItem('sid');
+  const req = { method, url: path, headers: { ...low, cookie: sid ? 'sid=' + sid : '' }, socket: { remoteAddress: 'aparelho' }, async *[Symbol.asyncIterator]() { if (body) yield enc.encode(body); } };
+  const data = await new Promise((ok, no) => { handler(req, { statusCode: 200, setHeader(k, v) { out[k.toLowerCase()] = v; }, end(d) { out.status = this.statusCode; ok(d); } }).catch(no); });
+  const cookie = out['set-cookie']?.match(/^sid=([^;]*)/); if (cookie) cookie[1] ? localStorage.setItem('sid', cookie[1]) : localStorage.removeItem('sid');
+  if (method !== 'GET' && out.status < 400) { await save(); tabs.postMessage(1); }
+  return new Response(data, { status: out.status, headers: { 'Content-Type': out['content-type'] || 'text/plain' } });
+}
+// Um pedido por vez, e outra aba aberta relê o banco quando esta grava.
+let line = Promise.resolve(); const tabs = new BroadcastChannel('cadeira-livre');
+const ask = (...a) => { const r = line.then(() => call(...a)); line = r.catch(() => {}); return r; };
+tabs.onmessage = () => { line = line.then(() => { handler = null; }); };
+export { ask };
