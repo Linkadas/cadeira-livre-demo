@@ -210,7 +210,10 @@ function openDb(path) {
   // Administração: estoque, promoções, regras e bloqueio de clientes. Estoque nulo = não controlado.
   if (!has('products', 'stock')) raw.exec('ALTER TABLE products ADD COLUMN stock INTEGER; ALTER TABLE products ADD COLUMN min_stock INTEGER NOT NULL DEFAULT 0; ALTER TABLE products ADD COLUMN cost_cents INTEGER NOT NULL DEFAULT 0');
   if (!has('sales', 'cost_cents')) raw.exec('ALTER TABLE sales ADD COLUMN cost_cents INTEGER NOT NULL DEFAULT 0; ALTER TABLE sales ADD COLUMN tracked INTEGER NOT NULL DEFAULT 0');
+  const pardon = !has('appointments', 'forgiven');
+  if (pardon) raw.exec('ALTER TABLE appointments ADD COLUMN forgiven INTEGER NOT NULL DEFAULT 0');
   if (!has('users', 'blocked')) raw.exec("ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0; ALTER TABLE users ADD COLUMN miss_from INTEGER NOT NULL DEFAULT 0; ALTER TABLE users ADD COLUMN no_promo INTEGER NOT NULL DEFAULT 0; ALTER TABLE users ADD COLUMN last_promo TEXT NOT NULL DEFAULT ''");
+  if (pardon) raw.exec("UPDATE appointments SET forgiven=1 WHERE status='noshow' AND id<=(SELECT miss_from FROM users WHERE users.id=appointments.user_id)");
   raw.exec(`CREATE TABLE IF NOT EXISTS rules(
     id INTEGER PRIMARY KEY CHECK(id=1), cancel_min INTEGER NOT NULL DEFAULT 0, horizon INTEGER NOT NULL DEFAULT 30, max_open INTEGER NOT NULL DEFAULT 5, miss_limit INTEGER NOT NULL DEFAULT 0, goal_cents INTEGER NOT NULL DEFAULT 0) STRICT;
     INSERT OR IGNORE INTO rules(id) VALUES(1);
@@ -275,7 +278,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
 
   const rules = () => db.get('SELECT * FROM rules WHERE id=1');
   // Bloqueado pelo dono, ou passou do limite de faltas desde a última liberação.
-  const barred = u => { const lim = rules().miss_limit; return !!u.blocked || lim > 0 && db.get("SELECT COUNT(*) n FROM appointments WHERE user_id=? AND status='noshow' AND id>?", u.id, u.miss_from).n >= lim; };
+  const barred = u => { const lim = rules().miss_limit; return !!u.blocked || lim > 0 && db.get("SELECT COUNT(*) n FROM appointments WHERE user_id=? AND status='noshow' AND forgiven=0", u.id).n >= lim; };
   const promosNow = () => db.all('SELECT id,title,detail,percent,service_id,from_day,to_day FROM promos WHERE active=1 AND to_day>=? ORDER BY from_day,id', today());
   // Preço no dia do atendimento, com a maior promoção que vale para o serviço.
   const priceOn = (s, day, pro) => { const own = db.get('SELECT price_cents c FROM pro_prices WHERE service_id=? AND pro_id=?', s.id, pro)?.c ?? s.price_cents, p = db.get('SELECT MAX(percent) p FROM promos WHERE active=1 AND service_id IN(0,?) AND ? BETWEEN from_day AND to_day', s.id, day).p || 0; return Math.round(own * (100 - p) / 100); };
@@ -640,8 +643,11 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     }],
     'PUT /api/admin/rules': ['admin', c => { const b = c.body; db.run('UPDATE rules SET cancel_min=?,horizon=?,max_open=?,miss_limit=?,goal_cents=? WHERE id=1', [0, 30, 60, 120, 180, 360, 720, 1440].includes(b.cancel_min) ? b.cancel_min : bad('Confira o prazo para cancelar.'), int(b.horizon, 'dias de antecedência', 1, 90), int(b.max_open, 'horários por cliente', 1, 20), int(b.miss_limit, 'limite de faltas', 0, 20), int(b.goal_cents, 'meta', 0, 1e10)); return { ok: true }; }],
     'POST /api/admin/clients/:id/:action': ['admin', c => {
-      const q = { block: 'blocked=1', free: 'blocked=0,miss_from=(SELECT COALESCE(MAX(id),0) FROM appointments WHERE user_id=users.id AND status=\'noshow\')', mute: 'no_promo=1', unmute: 'no_promo=0', sent: 'last_promo=?' }[['block', 'free', 'mute', 'unmute', 'sent'].includes(c.action) ? c.action : '']; if (!q) throw new Fail(404, 'Página não encontrada.');
-      return changed(db.run(`UPDATE users SET ${q} WHERE id=? AND role='client'`, ...(c.action === 'sent' ? [today()] : []), c.id), 'Cliente não encontrado.');
+      const q = { block: 'blocked=1', free: 'blocked=0', mute: 'no_promo=1', unmute: 'no_promo=0', sent: 'last_promo=?' }[['block', 'free', 'mute', 'unmute', 'sent'].includes(c.action) ? c.action : '']; if (!q) throw new Fail(404, 'Página não encontrada.');
+      return db.tx(() => {
+        if (c.action === 'free') db.run("UPDATE appointments SET forgiven=1 WHERE user_id=? AND status='noshow'", c.id);
+        return changed(db.run(`UPDATE users SET ${q} WHERE id=? AND role='client'`, ...(c.action === 'sent' ? [today()] : []), c.id), 'Cliente não encontrado.');
+      });
     }],
     'GET /api/admin/promos': ['admin', () => ({ today: today(), shop: shop().name, services: db.all('SELECT id,name FROM services WHERE active=1 ORDER BY name'), promos: db.all('SELECT * FROM promos WHERE active=1 ORDER BY to_day DESC,id DESC LIMIT 40') })],
     'POST /api/admin/promos': ['admin', c => { const v = promo(c.body); if (v.to_day < today()) bad('O fim já passou.'); return { id: Number(db.run('INSERT INTO promos(title,detail,percent,service_id,from_day,to_day) VALUES(?,?,?,?,?,?)', ...Object.values(v)).lastInsertRowid) }; }],
@@ -785,7 +791,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       const me = c.user.pro_id, only = l => me ? l.filter(x => (x.pro_id ?? x.id) === me) : l;
       const day = c.q.get('day') || today(); if (!validDay(day)) bad('Data inválida.');
       return { day, today: today(), pros: only(prosWithPhoto()),
-        appointments: withItems(only(db.all("SELECT a.*,p.name pro,u.name client,u.phone,u.note,u.birthday,(SELECT v FROM user_photos f WHERE f.user_id=u.id) photo,(SELECT COUNT(*) FROM cut_photos x JOIN appointments y ON y.id=x.appointment_id WHERE y.user_id=u.id) cut_count FROM appointments a JOIN pros p ON p.id=a.pro_id JOIN users u ON u.id=a.user_id WHERE day=? AND status<>'cancelled' ORDER BY start_min,p.name", day))),
+        appointments: withItems(only(db.all("SELECT a.*,p.name pro,u.name client,u.phone,u.note,u.birthday,(SELECT v FROM user_photos f WHERE f.user_id=u.id) photo,(SELECT COUNT(*) FROM cut_photos x JOIN appointments y ON y.id=x.appointment_id WHERE y.user_id=u.id) cut_count FROM appointments a JOIN pros p ON p.id=a.pro_id JOIN users u ON u.id=a.user_id WHERE day=? AND status<>'cancelled' ORDER BY start_min,p.name", day))).map(a => ({ ...a, begins: toUtc(a.day, a.start_min) })),
         blocks: only(db.all('SELECT b.*,p.name pro FROM blocks b JOIN pros p ON p.id=b.pro_id WHERE day=? ORDER BY start_min', day)) };
     }],
     // Recebido é o que entrou no caixa: atendimentos concluídos e planos pagos no dia da ativação.
