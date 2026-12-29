@@ -75,7 +75,7 @@ const THEMES = [['auto', 'Igual ao aparelho'], ['light', 'Claro'], ['dark', 'Esc
 const sub = () => location.hash.split('/')[1] || '';
 // Volta para a lista do Perfil sem empilhar telas no histórico.
 let fromList = false, listY = 0, origin = '';
-const back = () => fromList ? history.back() : location.replace(location.hash.startsWith('#horario/') ? '#horarios' : location.hash.startsWith('#cliente/') ? '#agenda' : location.hash.startsWith('#expediente/') ? '#ajustes' : location.hash.startsWith('#gestao/pessoa') ? '#gestao/equipe' : location.hash === '#gestao/movimentos' ? '#gestao/estoque' : location.hash.startsWith('#gestao/') ? '#gestao' : /^#(novo|mudar)\//.test(location.hash) ? '#agenda' : '#conta');
+const back = () => fromList ? history.back() : location.replace(location.hash.startsWith('#horario/') ? '#horarios' : location.hash.startsWith('#cliente/') ? '#agenda' : location.hash.startsWith('#expediente/') ? '#ajustes' : location.hash.startsWith('#gestao/pessoa') ? '#gestao/equipe' : location.hash === '#gestao/movimentos' ? '#gestao/estoque' : location.hash === '#gestao/arte' ? art?.from || '#gestao/divulgar' : location.hash.startsWith('#gestao/') ? '#gestao' : /^#(novo|mudar)\//.test(location.hash) ? '#agenda' : '#conta');
 const views = {
   entrar: () => h`<div class="shell bare welcome"><div class="floor"></div><main><h1>Sua cadeira está esperando.</h1><p class="lead">Escolha o serviço, o profissional e o horário.</p>
     <section><form data-form="login">${field('email', 'E-mail', { type: 'email', autocomplete: 'email' })}${field('password', 'Senha', { type: 'password', autocomplete: 'current-password' })}
@@ -468,6 +468,17 @@ const manage = {
       ${l.length > send.length && h`<p class="small muted">${plural(l.length - send.length, 'pessoa ficou', 'pessoas ficaram')} de fora, sem celular ou sem querer receber.</p>`}</section>
       <p class="small muted actions">O WhatsApp abre com o texto pronto, e você toca em enviar. Mande só para quem aceita receber. Se alguém pedir para parar, marque “Não enviar” na ficha.</p></div>`, 'gestor');
   },
+  async arte() {
+    if (!art) { location.replace('#gestao/divulgar'); return manage.divulgar(); }
+    const pick = (k, label) => h`<section><h2>${label}</h2><div class="chips" role="group" aria-label="${label}">${Object.entries(ART[k]).map(([v, n]) => h`<button type="button" data-act="artSet" data-k="${k}" data-v="${v}" aria-pressed="${String(art[k] === v)}">${k === 'tone' ? h`<svg class="ink" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="${n[1]}"/><path d="M12 1a11 11 0 010 22z" fill="${n[3]}"/></svg>${n[0]}` : n}</button>`)}</div></section>`;
+    setTimeout(drawArt);
+    return shell('gestao', h`<div class="page studio">${backTo('voltar')}<h1>Criar arte</h1><div class="easel"><canvas id="arte" role="img" aria-label="Prévia da arte"></canvas></div><div class="tools">
+      ${pick('model', 'Modelo')}${pick('size', 'Tamanho')}${pick('tone', 'Cores')}
+      <section><h2>Foto</h2><p class="muted">Aparece nos modelos Foto inteira e Meia foto. Use fotos suas ou autorizadas.</p><div class="row actions"><label class="btn line filepick">${art.photo ? 'Trocar foto' : 'Pôr foto'}<input type="file" id="artefoto" accept="image/*"></label>${art.photo ? btn('artNoPhoto', 'Tirar', 'plain danger') : ''}</div>
+      ${art.photo ? h`<label class="actions">Posição da foto<input type="range" min="0" max="100" value="${art.at}" data-art="at"></label>` : ''}</section>
+      <section><h2>Texto</h2><div class="fields"><label>Título<input type="text" maxlength="60" value="${art.title}" data-art="title"></label><label>Mensagem<textarea rows="4" maxlength="260" data-art="detail">${art.detail}</textarea></label><label>Rodapé<input type="text" maxlength="60" value="${art.foot}" data-art="foot"></label></div></section>
+      <div class="actions">${btn('artGive', 'Salvar ou compartilhar', 'main wide')}</div></div></div>`, 'gestor');
+  },
   async relatorios() {
     const d = await api('GET', '/admin/report?month=' + monthNow()); fin.month = d.month; cfg.today = d.today; const all = d.done + d.missed, hs = Object.entries(d.hours).sort((a, b) => a[0] - b[0]), row = (n, v) => h`<div><dt>${n}</dt><dd class="num">${v}</dd></div>`;
     const meters = l => { const top = Math.max(...l.map(x => x[1])); return h`<div class="meters">${l.map(([n, v]) => h`<div><span>${n}</span><progress max="${top}" value="${v}">${v}</progress><strong class="num">${v}</strong></div>`)}</div>`; };
@@ -536,16 +547,50 @@ const campText = name => [camp.text.replaceAll('{nome}', name).trim(), camp.link
 const campLink = (link, first) => link + '?text=' + encodeURIComponent(campText(first)), groupLink = () => 'https://wa.me/?text=' + encodeURIComponent(campText('pessoal'));
 function campFresh() { for (const a of document.querySelectorAll('[data-camp]')) a.href = campLink(a.dataset.camp, a.dataset.first); const g = $('#nogrupo'); if (g) g.href = groupLink(); }
 // Arte da promoção, desenhada aqui mesmo. O arquivo fica pronto antes do toque, porque o iPhone só compartilha logo depois dele.
-function showArt(p) { manage.artOf = p; modal(h`<div class="sheet"><h2>Arte para postar</h2><canvas id="arte" role="img" aria-label="Arte: ${p.title}"></canvas><div class="pair">${btn('artTone', 'Clara', 'line', { v: '' })}${btn('artTone', 'Escura', 'line', { v: 1 })}</div>${btn('artGive', 'Salvar ou compartilhar', 'main wide')}<button type="button" class="btn line wide" data-close>Voltar</button></div>`); drawArt(p, true); }
-function drawArt(p, dark) {
-  const cv = $('#arte'), g = cv.getContext('2d'), W = cv.width = 1080, H = cv.height = 1350, ink = dark ? '#efece3' : '#171a19', paper = dark ? '#171a19' : '#efece3', serif = 'ui-serif,"New York",Georgia,serif', sans = '-apple-system,"Segoe UI",Roboto,sans-serif';
-  const lines = (t, font, max) => { g.font = font; const out = ['']; for (const w of t.split(' ')) { const next = out.at(-1) ? out.at(-1) + ' ' + w : w; if (g.measureText(next).width > max && out.at(-1)) out.push(w); else out[out.length - 1] = next; } return out; };
-  const put = (t, font, y, gap, max = W - 180) => { for (const l of lines(t, font, max)) { g.fillText(l, 90, y); y += gap; } return y; };
-  g.fillStyle = paper; g.fillRect(0, 0, W, H); g.strokeStyle = g.fillStyle = ink; g.lineWidth = 3; g.textBaseline = 'alphabetic';
-  g.font = '600 38px ' + sans; g.fillText(manage.promo.shop || 'Barbearia', 90, 130, W - 180); g.beginPath(); g.moveTo(90, 175); g.lineTo(W - 90, 175); g.stroke();
-  let y = put(p.title, '500 104px ' + serif, 330, 112); if (p.percent) { g.font = '500 330px ' + serif; g.fillText(p.percent + '%', 75, y + 250); g.font = '500 54px ' + sans; g.fillText('de desconto', 90, y + 335); y += 450; } else y += 60;
-  if (p.detail) { const big = p.detail.length < 200; put(p.detail, `400 ${big ? 48 : 36}px ` + sans, y, big ? 66 : 50); } g.beginPath(); g.moveTo(90, H - 190); g.lineTo(W - 90, H - 190); g.stroke(); put(p.foot ?? promoLine(p, manage.promo.services), '400 38px ' + sans, H - 125, 48);
-  manage.art = null; cv.toBlob(b => { manage.art = new File([b], 'divulgacao.png', { type: 'image/png' }); });
+const ART = {
+  model: { linhas: 'Linhas', faixa: 'Faixa', cartaz: 'Cartaz', foto: 'Foto inteira', meia: 'Meia foto' }, size: { post: 'Post', story: 'Story e Status' },
+  tone: { grafite: ['Grafite', '#171a19', '#efece3', '#a9b7a0'], marfim: ['Marfim', '#efece3', '#171a19', '#7c8a78'], garrafa: ['Verde', '#12352c', '#f1ece0', '#d9a86c'], vinho: ['Vinho', '#4a1520', '#f6e9df', '#e0a58b'], azul: ['Azul', '#16294a', '#eef0ea', '#e8b66b'] } };
+const CHAIR = ['M42 106h44', 'M64 106V74', 'M108 92l-14 4-9-22H50L40 34', 'M47 56h26q5 0 5 5v13', 'M38 24l-3-11'];
+let art = null;
+function showArt(p, from) {
+  let last = {}; try { last = JSON.parse(localStorage.getItem('arte')) || {}; } catch {}
+  art = { model: ART.model[last.model] ? last.model : 'linhas', tone: ART.tone[last.tone] ? last.tone : 'grafite', size: ART.size[last.size] ? last.size : 'post', photo: art?.photo || null, at: art?.at ?? 50, title: p.title, detail: p.detail || '', percent: p.percent, foot: p.foot ?? promoLine(p, manage.promo.services), shop: manage.promo.shop || 'Barbearia', from };
+  location.hash = 'gestao/arte';
+}
+function drawArt() {
+  const cv = $('#arte'); if (!cv || !art) return; const a = art, W = cv.width = 1080, H = cv.height = a.size === 'story' ? 1920 : 1350, g = cv.getContext('2d'), [, paper, ink, accent] = ART.tone[a.tone];
+  const serif = 'ui-serif,"New York",Georgia,serif', sans = '-apple-system,"Segoe UI",Roboto,sans-serif', M = 90, top = a.size === 'story' ? 270 : 130, low = H - (a.size === 'story' ? 270 : 110);
+  g.textBaseline = 'alphabetic'; g.lineCap = g.lineJoin = 'round';
+  // Procura o maior tamanho em que o texto cabe na largura e na altura.
+  const fit = (t, font, w, h, max, min, gap) => { for (let z = max; ; z -= 4) { g.font = font.replace('$', z); const out = []; for (const par of t.trim().split(/\n+/)) { let l = ''; for (const k of par.split(/\s+/)) { const n = l ? l + ' ' + k : k; if (l && g.measureText(n).width > w) { out.push(l); l = k; } else l = n; } if (l) out.push(l); } if (z <= min || (out.length * z * gap <= h && out.every(l => g.measureText(l).width <= w))) return { z, out, w, font: g.font, step: z * gap, h: out.length * z * gap }; } };
+  const write = (f, x, y, color) => { g.font = f.font; g.fillStyle = color; for (const l of f.out) { g.fillText(l, x, y + f.z * .82, f.w); y += f.step; } return y; };
+  const small = (t, x, y, w, color, weight = 400, z = 36) => { g.font = `${weight} ${z}px ${sans}`; g.fillStyle = color; g.fillText(t, x, y, w); };
+  const rule = (y, x, w, color) => { g.fillStyle = color; g.fillRect(x, y, w, 3); };
+  const chair = (x, y, z, color, alpha = 1) => { g.save(); g.globalAlpha = alpha; g.translate(x, y); g.scale(z / 120, z / 120); g.strokeStyle = color; g.lineWidth = 3; for (const d of CHAIR) g.stroke(new Path2D(d)); g.restore(); };
+  const photo = (x, y, w, h) => { if (!a.photo) { g.fillStyle = accent; g.globalAlpha = .28; g.fillRect(x, y, w, h); g.globalAlpha = 1; const z = Math.min(w, h) * .62; chair(x + (w - z) / 2, y + (h - z) / 2, z, ink, .8); return; } const p = a.photo, k = Math.max(w / p.width, h / p.height), sw = w / k, sh = h / k; g.drawImage(p, (p.width - sw) * a.at / 100, (p.height - sh) * a.at / 100, sw, sh, x, y, w, h); };
+  // Desconto, título e texto, de cima para baixo ou encostados no fim da área.
+  const block = (x, y, w, h, color, end, max = 150) => { const pz = a.percent ? Math.min(h * .4, w * .4, 360) : 0, t = fit(a.title || ' ', '500 $px ' + serif, w, h * (pz ? .28 : .5), max, 40, 1.08), d = a.detail.trim() ? fit(a.detail, '400 $px ' + sans, w, h * .3, 50, 26, 1.36) : null, ph = pz ? pz * .8 + 100 : 0, all = t.h + ph + (d ? d.h + 34 : 0); if (end) y += Math.max(0, h - all);
+    y = write(t, x, y, color); if (pz) { g.font = `500 ${pz}px ${serif}`; g.fillStyle = accent; g.fillText(a.percent + '%', x - pz * .03, y + pz * .8, w); small('de desconto', x, y + pz * .8 + 66, w, color, 600, 48); y += ph; } if (d) y = write(d, x, y + 34, color); return y; };
+  g.fillStyle = paper; g.fillRect(0, 0, W, H);
+  if (a.model === 'linhas') {
+    small(a.shop, M, top, W - 2 * M, ink, 600, 40); rule(top + 44, M, W - 2 * M, ink); rule(low - 62, M, W - 2 * M, ink); small(a.foot, M, low, W - 2 * M, ink);
+    const y = block(M, top + 104, W - 2 * M, low - top - 220, ink), z = Math.min(low - 100 - y, 520); if (z > 220) chair(W - M - z * .92, low - 84 - z * .9, z, accent);
+  } else if (a.model === 'faixa') {
+    g.save(); g.beginPath(); g.rect(0, 0, 190, H); g.clip(); g.fillStyle = ink; g.fillRect(0, 0, 190, H); for (let y = -200, n = 0; y < H + 200; y += 96, n++) { if (n % 2) continue; g.fillStyle = n % 4 ? paper : accent; g.beginPath(); g.moveTo(0, y + 190); g.lineTo(190, y); g.lineTo(190, y + 96); g.lineTo(0, y + 286); g.fill(); } g.restore();
+    const x = 266, w = W - x - 80; small(a.shop, x, top, w, ink, 600, 40); block(x, top + 70, w, low - top - 170, ink, true); small(a.foot, x, low, w, accent, 600);
+  } else if (a.model === 'cartaz') {
+    const box = Math.round(H * (a.detail.trim() ? .33 : .2)), y0 = H - box; small(a.shop, M, top, W - 2 * M, ink, 600, 40);
+    const room = y0 - top - 110, t = fit(a.title || ' ', '800 $px ' + sans, W - 2 * M, a.percent ? room * .42 : room, 300, 48, .98); let y = write(t, M, top + 60, ink); if (a.percent) { const pz = Math.min((y0 - y - 60) * 1.15, 460); g.font = `800 ${pz}px ${sans}`; g.fillStyle = accent; g.fillText('-' + a.percent + '%', M - 8, y + 20 + pz * .76, W - 2 * M); }
+    g.fillStyle = ink; g.fillRect(0, y0, W, box); if (a.detail.trim()) write(fit(a.detail, '500 $px ' + sans, W - 2 * M, low - y0 - 130, 50, 24, 1.32), M, y0 + 54, paper); small(a.foot, M, low, W - 2 * M, paper, 600);
+  } else if (a.model === 'foto') {
+    photo(0, 0, W, H); const shade = g.createLinearGradient(0, 0, 0, H), rgb = [1, 3, 5].map(i => parseInt(paper.slice(i, i + 2), 16)).join(','); for (const [p, o] of [[0, .72], [.2, .1], [.36, .12], [.68, .86], [1, .97]]) shade.addColorStop(p, `rgba(${rgb},${o})`); g.fillStyle = shade; g.fillRect(0, 0, W, H);
+    small(a.shop, M, top, W - 2 * M, ink, 600, 42); block(M, H * .42, W - 2 * M, low - H * .42 - 90, ink, true); small(a.foot, M, low, W - 2 * M, ink, 600);
+  } else {
+    const half = Math.round(H * .46); photo(0, 0, W, half); g.fillStyle = accent; g.fillRect(0, half, W, 12);
+    small(a.shop, M, half + 92, W - 2 * M, accent, 600, 38); block(M, half + 126, W - 2 * M, low - half - 200, ink, false, 120); small(a.foot, M, low, W - 2 * M, ink, 600);
+  }
+  a.file = null; const turn = a.turn = (a.turn || 0) + 1, jpg = !!a.photo && /foto|meia/.test(a.model), type = jpg ? 'image/jpeg' : 'image/png';
+  cv.toBlob(b => { if (art === a && a.turn === turn) a.file = new File([b], `arte-${a.size}.${jpg ? 'jpg' : 'png'}`, { type }); }, type, .93);
 }
 function saveFile(file) { const a = document.createElement('a'), u = URL.createObjectURL(file); a.href = u; a.download = file.name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 6e4); }
 async function giveFile(file) { if (!file) throw new Error('Preparando o arquivo. Toque de novo.'); if (navigator.canShare?.({ files: [file] }) && matchMedia('(pointer:coarse)').matches) try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; } saveFile(file); }
@@ -696,9 +741,11 @@ const acts = {
   stockSet: e => { const p = manage.stock.find(x => x.id === +e.id); formModal('Editar produto', 'stockSet', [field('name', 'Nome', { maxlength: 80, value: p.name }), reais('price', 'Você vende por, em reais', p.price_cents), reais('cost', 'Você paga por unidade, em reais', p.cost_cents), field('min', 'Avisar para comprar quando restarem', { type: 'number', min: 0, value: p.min_stock })], h`data-id="${p.id}"`); },
   promo: e => { const p = manage.promo.promos.find(x => x.id === +e.id); formModal(p ? 'Editar promoção' : 'Nova promoção', 'promo', [field('title', 'Título', { maxlength: 60, value: p?.title || '', placeholder: 'Terça do corte' }), field('detail', 'Descrição (opcional)', { required: null, maxlength: 160, value: p?.detail || '' }), field('percent', 'Desconto em % (zero para só avisar)', { type: 'number', min: 0, max: 90, value: p?.percent ?? 10 }), h`<label>Vale para<select name="service"><option value="0">Todos os serviços</option>${manage.promo.services.map(x => h`<option value="${x.id}" ${new Raw(p?.service_id === x.id ? 'selected' : '')}>${x.name}</option>`)}</select></label>`, field('from', 'Começa em', { type: 'date', value: p?.from_day || cfg.today }), field('to', 'Termina em', { type: 'date', value: p?.to_day || plus(cfg.today, 7) })], h`data-id="${p?.id || ''}"`); },
   promoEnd: async e => { if (await ask('Apagar a promoção?', 'Ela some do app do cliente agora. Quem já marcou mantém o preço.', 'Apagar', true)) await go(() => api('DELETE', '/admin/promos/' + e.id), 'Promoção apagada.'); },
-  art: e => showArt(manage.promo.promos.find(x => x.id === +e.id)), artTone: e => drawArt(manage.artOf, !!e.v), artGive: () => giveFile(manage.art),
+  art: e => showArt(manage.promo.promos.find(x => x.id === +e.id), '#gestao/promocoes'), artGive: () => giveFile(art.file),
+  artSet: e => { art[e.k] = e.v; for (const b of document.querySelectorAll(`[data-act=artSet][data-k=${e.k}]`)) b.setAttribute('aria-pressed', String(b.dataset.v === e.v)); localStorage.setItem('arte', JSON.stringify({ model: art.model, tone: art.tone, size: art.size })); drawArt(); },
+  artNoPhoto: () => { art.photo = null; return render(); },
   campBy: e => { camp.g = e.v; return render(); }, campMsg: e => { camp.m = e.v; camp.text = null; if (manage.camp[e.v][3]) camp.g = manage.camp[e.v][3]; return render(); },
-  campArt: () => { const text = camp.text.replace(/^Oi, \{nome\}! */, '').replaceAll('{nome}', 'pessoal').trim(); showArt({ title: manage.camp[camp.m][1], percent: 0, detail: text, foot: camp.link ? appLink().replace(/^https?:\/\/|\/$/g, '') : manage.promo.shop }); },
+  campArt: () => { const text = camp.text.replace(/^Oi, \{nome\}! */, '').replaceAll('{nome}', 'pessoal').trim(); showArt({ title: manage.camp[camp.m][1], percent: 0, detail: text, foot: camp.link ? appLink().replace(/^https?:\/\/|\/$/g, '') : manage.promo.shop }, '#gestao/divulgar'); },
   campCopy: async () => { try { await navigator.clipboard.writeText(campText('pessoal')); } catch { throw new Error('Não deu para copiar. Selecione o texto e copie.'); } toast('Mensagem copiada.'); },
   campShare: async () => { if (!navigator.share) return acts.campCopy(); try { await navigator.share({ text: campText('pessoal') }); } catch (e) { if (e.name !== 'AbortError') throw new Error('Não deu para compartilhar. Use Copiar mensagem.'); } }, campSent: e => api('POST', `/admin/clients/${e.id}/sent`),
   clientDo: async e => { if (e.to === 'block' && !await ask('Bloquear este cliente?', 'Ele não consegue marcar pelo app até você liberar. O que já está marcado continua.', 'Bloquear', true)) return; await go(() => api('POST', `/admin/clients/${e.id}/${e.to}`), { block: 'Cliente bloqueado.', free: 'Cliente liberado.', mute: 'Não recebe mais divulgação.', unmute: 'Volta a receber divulgação.' }[e.to]); },
@@ -787,6 +834,12 @@ function findClient() {
 }
 const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 function filter() { const q = fold(search.trim()), rows = [...document.querySelectorAll('[data-nome]')]; for (const r of rows) r.hidden = !r.dataset.nome.includes(q); const n = $('#nada'); if (n) n.hidden = rows.some(r => !r.hidden); findClient(); }
+document.addEventListener('input', e => { const k = e.target.dataset.art; if (k && art) { art[k] = k === 'at' ? +e.target.value : e.target.value; drawArt(); } });
+document.addEventListener('change', async e => {
+  if (e.target.id !== 'artefoto' || !e.target.files[0]) return;
+  try { const b = await createImageBitmap(e.target.files[0]), k = Math.min(1, 2000 / Math.max(b.width, b.height)), c = document.createElement('canvas'); c.width = Math.round(b.width * k); c.height = Math.round(b.height * k); c.getContext('2d').drawImage(b, 0, 0, c.width, c.height); art.photo = c; art.at = 50; if (!/foto|meia/.test(art.model)) art.model = 'foto'; await render(); }
+  catch { toast('Não foi possível abrir esta foto. Tente uma em JPG ou PNG.'); }
+});
 document.addEventListener('input', e => { if (e.target.dataset.nb) { nb[e.target.dataset.nb] = e.target.value; if (e.target.dataset.nb === 't') { nb.start = null; for (const b of document.querySelectorAll('[data-act=nbStart]')) b.setAttribute('aria-pressed', 'false'); } findClient(); } if (e.target.id === 'recado') { slip.note = e.target.value; drawSlip(); } if (e.target.id === 'campanha') { camp.text = e.target.value; campFresh(); } if (e.target.id === 'comlink') { camp.link = e.target.checked; campFresh(); } if (e.target.id === 'achar') { people.q = e.target.value; findClient(); } if (e.target.id === 'busca') { search = e.target.value; filter(); } if (e.target.name === 'tema') { localStorage.setItem('tema', e.target.value); applyTheme(); } if (e.target.name === 'letra') { localStorage.setItem('letra', e.target.value); applySize(); } });
 const applySize = () => { document.documentElement.dataset.letra = localStorage.getItem('letra') || 'normal'; }; applySize();
 // Movimento: o destaque do menu desliza até a aba tocada e o item escolhido dá um leve salto.

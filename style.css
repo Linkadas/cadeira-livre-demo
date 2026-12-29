@@ -548,3 +548,10 @@ progress::-webkit-progress-bar{background:var(--linha)}progress::-webkit-progres
 .slip #arte{border:0;border-radius:6px;background:#fff}
 /* Divulgação */
 .places{margin-top:12px}.places a{text-decoration:none}.places .chev{flex:none}.tight{margin-top:18px}.tight .menu{margin-top:12px}
+/* Criar arte */
+.studio .easel{position:sticky;top:calc(env(safe-area-inset-top) + 8px);z-index:3;margin:16px -20px 0;padding:10px 0;background:var(--fundo)}
+.studio #arte{width:auto;height:auto;max-width:calc(100% - 40px);max-height:38vh;margin:0 auto;border-radius:10px}
+.studio .ink{width:22px;height:22px;margin-right:8px;vertical-align:-6px;border-radius:50%;border:1px solid var(--linha)}
+.filepick{position:relative;overflow:hidden;cursor:pointer}.filepick input{position:absolute;inset:0;opacity:0;font-size:0;cursor:pointer}.filepick:focus-within{outline:2px solid var(--tinta);outline-offset:2px}
+.studio input[type=range]{width:100%;accent-color:var(--tinta);padding:0}
+@media(min-width:1000px){.studio{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:36px;align-items:start}.studio>.round,.studio>h1{grid-column:1/-1;justify-self:start}.studio .easel{margin:16px 0 0;top:24px}.studio #arte{max-height:min(70vh,640px);max-width:100%}}
