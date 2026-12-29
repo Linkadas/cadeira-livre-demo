@@ -52,6 +52,20 @@ const priceOn = (promos, s, day, pro) => Math.round(priceOf(s, pro) * (100 - Mat
 const cancelText = m => m < 60 ? m + ' minutos' : m === 60 ? '1 hora' : m / 60 + ' horas', brDay = d => d.slice(8) + '/' + d.slice(5, 7);
 const promoLine = (p, services) => `${p.service_id ? services.find(x => x.id === p.service_id)?.name || 'Serviço' : 'Todos os serviços'}, de ${brDay(p.from_day)} a ${brDay(p.to_day)}`;
 const PAY = { pix: 'Pix', dinheiro: 'Dinheiro', credito: 'Cartão de crédito', debito: 'Cartão de débito' };
+// Símbolos da página da barbearia, no mesmo traço dos ícones do menu.
+const SIGN = {
+  wifi: 'M3 9.500a13 13 0 0118 0M6 13a8.500 8.500 0 0112 0M9 16.300a4.300 4.300 0 016 0M12 19.500v.01',
+  ar: 'M12 3v18M4.200 7.500l15.600 9M19.800 7.500l-15.600 9M9.500 4.500L12 7l2.500-2.500M9.500 19.500L12 17l2.500 2.500',
+  cafe: 'M5 10h11v5a4 4 0 01-4 4H9a4 4 0 01-4-4zM16 11h1.500a2.500 2.500 0 010 5H16M8.500 4v3M12.500 4v3',
+  estacionamento: 'M7 4h10a3 3 0 013 3v10a3 3 0 01-3 3H7a3 3 0 01-3-3V7a3 3 0 013-3zM10 17V7.500h3a2.750 2.750 0 010 5.500h-3',
+  acessivel: 'M10.500 3a1.500 1.500 0 100 3 1.500 1.500 0 000-3zM10.500 8.500V14H16l2 5.500h2M10.500 10.500H15M8 11.500a5 5 0 106.500 6.500',
+  criancas: 'M12 4a8 8 0 100 16 8 8 0 000-16zM9 10.500v.01M15 10.500v.01M9 14.200c1.700 1.900 4.300 1.900 6 0M12 4c-1 1.300-.500 2.800 1 2.800',
+  pix: 'M12 3.500l8.500 8.500-8.500 8.500L3.500 12zM8.500 12h7M13 9.500l2.500 2.500-2.500 2.500',
+  dinheiro: 'M3 6.500h18v11H3zM12 9.500a2.500 2.500 0 100 5 2.500 2.500 0 000-5zM6 12v.01M18 12v.01',
+  credito: 'M5 5.500h14a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2v-9a2 2 0 012-2zM3 10h18M6.500 15h4',
+  debito: 'M7 11h10a2 2 0 012 2v6a2 2 0 01-2 2H7a2 2 0 01-2-2v-6a2 2 0 012-2zM5 15h14M12 2.500V8M9.500 5.700L12 8.200l2.500-2.500',
+};
+const signs = (keys, names) => h`<ul class="tags signs">${keys.map(k => h`<li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${SIGN[k]}"/></svg>${names[k]}</li>`)}</ul>`;
 const ava = p => p.photo ? h`<img class="ava" alt="" data-api="/api/photo/pro/${p.id}?v=${p.photo}">` : h`<span class="ava" aria-hidden="true">${p.name[0]}</span>`;
 function openNow(c) {
   const w = new Date(c.now.day + 'T12:00:00Z').getUTCDay(), t = c.week.find(x => x.weekday === w);
@@ -103,7 +117,7 @@ const views = {
       <div class="row actions">${s.address && ext('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(s.address), 'Como chegar')}${wa && ext('https://wa.me/' + wa, 'WhatsApp')}${s.instagram && ext('https://www.instagram.com/' + s.instagram + '/', 'Instagram')}${s.phone && h`<a class="btn line" href="tel:${s.phone.replace(/[^\d+]/g, '')}">Ligar</a>`}</div>${s.address && h`<p class="muted actions">${s.address}</p>`}
       <section><h2>Equipe</h2><div class="team">${c.pros.map(p => h`<div>${ava(p)}<h3>${p.name}</h3><p class="small muted">${c.services.filter(x => x.pros.includes(p.id)).map(x => x.name).join(', ')}</p>${btn('withPro', 'Agendar', '', { id: p.id })}</div>`)}</div></section>
       <section><h2>Semana</h2><dl class="week">${[1, 2, 3, 4, 5, 6, 0].map(w => { const d = c.week.find(x => x.weekday === w); return h`<div class="${w === today ? 'now' : ''}"><dt>${cap(date(plus('2027-02-28', w), { weekday: 'long' }))}</dt><dd class="num">${d ? hm(d.start) + ' a ' + hm(d.end) : 'Fechado'}</dd></div>`; })}</dl></section>
-      ${s.amenities.length > 0 && h`<section><h2>No local</h2><ul class="tags">${s.amenities.map(k => h`<li>${AMEN[k]}</li>`)}</ul></section>`}${s.payments.length > 0 && h`<section><h2>Como pagar</h2><ul class="tags">${s.payments.map(k => h`<li>${PAY[k]}</li>`)}</ul></section>`}
+      ${s.amenities.length > 0 && h`<section><h2>No local</h2>${signs(s.amenities, AMEN)}</section>`}${s.payments.length > 0 && h`<section><h2>Como pagar</h2>${signs(s.payments, PAY)}</section>`}
       ${c.products.length > 0 && h`<section><h2>Produtos no balcão</h2><ul class="list">${c.products.map(p => h`<li><h3 class="grow">${p.name}</h3><span class="num">${money(p.price_cents)}</span></li>`)}</ul></section>`}`, 'casa');
   },
 
