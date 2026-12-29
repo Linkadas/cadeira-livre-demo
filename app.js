@@ -14,7 +14,7 @@ const plus = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOS
 const names = a => { const m = new Map(); for (const i of a.items) m.set(i.name, (m.get(i.name) || 0) + 1); return [...m].map(([n, q]) => q > 1 ? `${n} (${q}x)` : n).join(' e '); };
 const themeMq = matchMedia('(prefers-color-scheme: dark)');
 const themePref = () => localStorage.getItem('tema') || 'auto';
-const applyTheme = () => { const p = themePref(), dark = p === 'dark' || (p === 'auto' && themeMq.matches); document.documentElement.dataset.tema = dark ? 'dark' : 'light'; $('meta[name=theme-color]').content = dark ? '#101211' : '#f3f4f3'; };
+const applyTheme = () => { const p = themePref(), dark = p === 'dark' || (p === 'auto' && themeMq.matches); document.documentElement.dataset.tema = dark ? 'dark' : 'light'; $('meta[name=theme-color]').content = dark ? '#1b1914' : '#a9bdb4'; };
 applyTheme(); themeMq.addEventListener('change', applyTheme);
 const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 
