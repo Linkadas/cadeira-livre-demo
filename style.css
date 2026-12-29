@@ -569,7 +569,7 @@ progress::-webkit-progress-bar{background:var(--linha)}progress::-webkit-progres
 .signs svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;opacity:.85}
 /* Degradê: verde-acinzentado no tema claro e luz champanhe no escuro. Termina na cor de fundo para combinar com o esfumado do menu. */
 :root{--luz1:transparent;--luz2:transparent;--alto:#a9bdb4;--meio:#d3ddd8;--c1:#fff;--c2:#f7faf8;--b1:#5b766a;--b2:#2a3932;--suave:#3f4846}
-[data-tema=dark]{--luz1:rgba(201,160,88,.26);--luz2:rgba(86,112,104,.22);--alto:#1b1914;--meio:#161613;--suave:#9a9f9c;--c1:#201f1b;--c2:#151817;--b1:#fbf7ec;--b2:#d8cdb4}
+[data-tema=dark]{--luz1:rgba(201,160,88,.26);--luz2:rgba(86,112,104,.22);--alto:#1b1914;--meio:#161613;--suave:#9a9f9c;--c1:#201f1b;--c2:#151817;--b1:#f7eed9;--b2:#c4ab7c}
 /* A faixa do relógio no iPhone mostra a cor de html. Ela é igual ao topo do degradê, e a primeira camada esconde a emenda. */
 html{background:var(--alto)}
 body::before{content:"";position:fixed;inset:0 0 -240px;z-index:-2;pointer-events:none;background:linear-gradient(180deg,var(--alto),transparent 150px),radial-gradient(95vw 46vh at 88% 0,var(--luz1),transparent 72%),radial-gradient(85vw 42vh at 0 16vh,var(--luz2),transparent 74%),linear-gradient(180deg,var(--alto),var(--meio) 30vh,var(--fundo) 66vh)}
@@ -597,3 +597,9 @@ body::before{content:"";position:fixed;inset:0 0 -240px;z-index:-2;pointer-event
 /* Aberto pelo ícone do iPhone: a página rola dentro da tela e o texto se dissolve antes do relógio. */
 .casca,.casca body{height:100%;overflow:hidden}.casca #app{height:100%;overflow-y:auto;overscroll-behavior:contain}
 @media (max-width:999px){.casca body::after{content:"";position:fixed;inset:0 0 auto;height:calc(24px + env(safe-area-inset-top));z-index:2;pointer-events:none;background:linear-gradient(var(--alto) env(safe-area-inset-top),transparent)}}
+/* Tema escuro: botões em degradê champanhe */
+[data-tema=dark] :is(.btn:not(.line,.plain,.soft,:disabled),.glide,.chip[aria-pressed=true],.slot[aria-pressed=true],.chips button[aria-pressed=true],.strip [aria-pressed=true] b,.week-pick [aria-pressed=true],.on .glyph){background:linear-gradient(160deg,var(--b1),var(--b2));color:#17150f}
+[data-tema=dark] :is(.btn.main:not(:disabled),.glide){box-shadow:0 10px 22px -12px rgba(196,171,124,.55)}
+[data-tema=dark] :is(nav .badge,.badge,.count,.cart-btn .num){background:#e3d2ab;color:#17150f}
+[data-tema=dark] nav a[aria-current] .badge{background:#17150f;color:#f7eed9}
+[data-tema=dark] #app :is(.btn.line,.btn.soft,.round,.cart-btn){background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.02));border-color:rgba(247,238,217,.16)}
