@@ -305,7 +305,8 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     const s = db.get('SELECT * FROM shop WHERE id=1') || { name: '', address: '', phone: '', about: '', amenities: '[]', payments: '[]', whatsapp: '', instagram: '' };
     return { ...s, amenities: JSON.parse(s.amenities), payments: JSON.parse(s.payments), cover: photo('cover', 1) };
   };
-  const prosWithPhoto = () => db.all('SELECT id,name FROM pros WHERE active=1 ORDER BY name').map(p => ({ ...p, photo: photo('pro', p.id) }));
+  // O dono que também atende vem primeiro. Vale a função escrita em Gestão > Funcionários.
+  const prosWithPhoto = () => db.all("SELECT id,name,EXISTS(SELECT 1 FROM staff s WHERE s.pro_id=pros.id AND s.active=1 AND s.role LIKE 'Dono%') boss FROM pros WHERE active=1 ORDER BY boss DESC,name").map(p => ({ ...p, photo: photo('pro', p.id) }));
   const week = () => db.all('SELECT weekday,MIN(start_min) start,MAX(end_min) end FROM hours h JOIN pros p ON p.id=h.pro_id WHERE p.active=1 GROUP BY weekday');
   const subset = (v, all, label) => Array.isArray(v) && v.every(x => all.includes(x)) ? [...new Set(v)] : bad(`Confira ${label}.`);
   const photoRef = c => c.kind === 'cover' && c.id === 1 || c.kind === 'pro' && db.get('SELECT 1 FROM pros WHERE id=? AND active=1', c.id) ? [c.kind, c.id] : (() => { throw new Fail(404, 'Foto não encontrada.'); })();
@@ -1203,6 +1204,26 @@ async function seedMenu(db) {
   return true;
 }
 
+// O Renan é o dono e também atende. Os barbeiros de exemplo saem da equipe. Aplicado uma única vez.
+async function seedOwner(db) {
+  if (db.get("SELECT 1 FROM demo_marks WHERE name='dono'")) return false;
+  db.tx(() => {
+    const boss = db.get("SELECT id FROM pros WHERE name='Renan' AND active=1")?.id;
+    if (boss) {
+      db.run("UPDATE users SET name='Renan' WHERE role='admin' AND pro_id=0 AND name='Dono da barbearia'");
+      if (!db.get('SELECT 1 FROM staff WHERE pro_id=?', boss)) db.run("INSERT INTO staff(pro_id,name,role) VALUES(?,'Renan','Dono e barbeiro')", boss);
+      else db.run("UPDATE staff SET role='Dono e barbeiro' WHERE pro_id=? AND role='Barbeiro'", boss);
+      const sample = "SELECT id FROM pros WHERE name IN('Davi','Marlon','Otávio')";
+      // Horários fictícios desses barbeiros passam para o Renan, se a agenda dele estiver vazia.
+      if (!db.get("SELECT 1 FROM appointments WHERE pro_id=? AND status='booked'", boss)) for (const a of db.all("SELECT id,day,start_min s,end_min e FROM appointments WHERE status='booked' AND pro_id IN(" + sample + ")"))
+        if (!db.get("SELECT 1 FROM appointments WHERE pro_id=? AND day=? AND status='booked' AND start_min<? AND end_min>?", boss, a.day, a.e, a.s)) db.run('UPDATE appointments SET pro_id=? WHERE id=?', boss, a.id);
+      db.run("UPDATE pros SET active=0 WHERE id IN(" + sample + ") AND id NOT IN(SELECT pro_id FROM users WHERE pro_id>0) AND id NOT IN(SELECT pro_id FROM appointments WHERE status='booked')");
+    }
+    db.run("INSERT INTO demo_marks VALUES('dono')");
+  });
+  return true;
+}
+
 // Liga as telas ao servidor que roda no aparelho. Nada do que a pessoa digita sai daqui.
 const store = await new Promise((ok, no) => { const r = indexedDB.open('cadeira-livre', 1); r.onupgradeneeded = () => r.result.createObjectStore('banco'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const io = (mode, fn) => new Promise((ok, no) => { const t = store.transaction('banco', mode), r = fn(t.objectStore('banco')); t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => no(t.error); });
@@ -1219,6 +1240,7 @@ async function open() {
   if (await seedPrices(db)) await save();
   if (await seedShop(db)) await save();
   if (await seedMenu(db)) await save();
+  if (await seedOwner(db)) await save();
   if (db.get("SELECT 1 FROM shop WHERE name='Cadeira Livre'")) { db.run("UPDATE shop SET name='RN for men' WHERE name='Cadeira Livre'"); await save(); }
   await photos(db).catch(e => console.warn('fotos', e));
   handler = createApp({ db, demo: true });

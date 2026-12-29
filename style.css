@@ -570,7 +570,9 @@ progress::-webkit-progress-bar{background:var(--linha)}progress::-webkit-progres
 /* Degradê: verde-acinzentado no tema claro e luz champanhe no escuro. Termina na cor de fundo para combinar com o esfumado do menu. */
 :root{--luz1:transparent;--luz2:transparent;--alto:#a9bdb4;--meio:#d3ddd8;--c1:#fff;--c2:#f7faf8;--b1:#5b766a;--b2:#2a3932;--suave:#3f4846}
 [data-tema=dark]{--luz1:rgba(201,160,88,.26);--luz2:rgba(86,112,104,.22);--alto:#1b1914;--meio:#161613;--suave:#9a9f9c;--c1:#201f1b;--c2:#151817;--b1:#fbf7ec;--b2:#d8cdb4}
-body::before{content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;background:radial-gradient(95% 46% at 88% 0,var(--luz1),transparent 72%),radial-gradient(85% 42% at 0 16%,var(--luz2),transparent 74%),linear-gradient(172deg,var(--alto),var(--meio) 30%,var(--fundo) 66%)}
+/* A faixa do relógio no iPhone mostra a cor de html. Ela é igual ao topo do degradê, e a primeira camada esconde a emenda. */
+html{background:var(--alto)}
+body::before{content:"";position:fixed;inset:0 0 -240px;z-index:-2;pointer-events:none;background:linear-gradient(180deg,var(--alto),transparent 150px),radial-gradient(95vw 46vh at 88% 0,var(--luz1),transparent 72%),radial-gradient(85vw 42vh at 0 16vh,var(--luz2),transparent 74%),linear-gradient(180deg,var(--alto),var(--meio) 30vh,var(--fundo) 66vh)}
 .panel,.menu,.appt,.duo>*,.place,.team>div,.ticket,.card,.service{background:linear-gradient(155deg,var(--c1),var(--c2))}
 .btn.main,a.btn.main,.ticket .btn.main{background:linear-gradient(160deg,var(--b1),var(--b2))}
 :root:not([data-tema=dark]) :is(.panel,.menu,.appt,.duo>*,.place,.team>div,.ticket,.card,.service){box-shadow:0 1px 2px rgba(23,26,25,.04),0 10px 26px -14px rgba(23,26,25,.16)}
@@ -592,3 +594,6 @@ body::before{content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;ba
 :root:not([data-tema=dark]) :is(nav .badge,.badge,.count,.cart-btn .num){background:#3a4f45;color:#fff}
 :root:not([data-tema=dark]) nav a[aria-current] .badge{background:#fff;color:#2a3932}
 :root:not([data-tema=dark]) #app :is(.btn.line,.btn.soft,.round,.cart-btn){background:linear-gradient(160deg,rgba(255,255,255,.85),rgba(255,255,255,.4));border-color:rgba(42,57,50,.2)}
+/* Aberto pelo ícone do iPhone: a página rola dentro da tela e o texto se dissolve antes do relógio. */
+.casca,.casca body{height:100%;overflow:hidden}.casca #app{height:100%;overflow-y:auto;overscroll-behavior:contain}
+@media (max-width:999px){.casca body::after{content:"";position:fixed;inset:0 0 auto;height:calc(24px + env(safe-area-inset-top));z-index:2;pointer-events:none;background:linear-gradient(var(--alto) env(safe-area-inset-top),transparent)}}

@@ -16,6 +16,10 @@ const themeMq = matchMedia('(prefers-color-scheme: dark)');
 const themePref = () => localStorage.getItem('tema') || 'auto';
 const applyTheme = () => { const p = themePref(), dark = p === 'dark' || (p === 'auto' && themeMq.matches); document.documentElement.dataset.tema = dark ? 'dark' : 'light'; $('meta[name=theme-color]').content = dark ? '#1b1914' : '#a9bdb4'; };
 applyTheme(); themeMq.addEventListener('change', applyTheme);
+// Aberto pelo ícone do iPhone, a página rola dentro da tela. Assim nenhum texto passa atrás do relógio.
+if (navigator.standalone === true) document.documentElement.classList.add('casca');
+const roller = () => document.documentElement.classList.contains('casca') ? $('#app') : null;
+const rolled = () => roller()?.scrollTop ?? window.scrollY, roll = y => { const r = roller(); if (r) r.scrollTop = y; else window.scrollTo(0, y); };
 const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 
 let seekText = '', search = '', upcoming = 0;
@@ -118,7 +122,7 @@ const views = {
     const wa = s.whatsapp && (s.whatsapp.length <= 11 ? '55' : '') + s.whatsapp, ext = (url, t) => h`<a class="btn line" target="_blank" rel="noopener noreferrer" href="${url}">${t}</a>`;
     return shell('inicio', h`${s.cover && h`<div class="cover"><img alt="" data-api="/api/photo/cover/1?v=${s.cover}"></div>`}<div class="shop-top"><img src="./rn-icone-192.png" width="76" height="76" alt=""><div><h1>${s.name || 'A barbearia'}</h1><p class="state ${st.on ? 'on' : ''}">${st.text}</p></div></div>${s.about && h`<p class="lead">${s.about}</p>`}
       <div class="row actions">${s.address && ext('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(s.address), 'Como chegar')}${wa && ext('https://wa.me/' + wa, 'WhatsApp')}${s.instagram && ext('https://www.instagram.com/' + s.instagram + '/', 'Instagram')}${s.phone && h`<a class="btn line" href="tel:${s.phone.replace(/[^\d+]/g, '')}">Ligar</a>`}</div>${s.address && h`<p class="muted actions">${s.address}</p>`}
-      <section><h2>Equipe</h2><div class="team">${c.pros.map(p => h`<div>${ava(p)}<h3>${p.name}</h3><p class="small muted">${(l => l.length > 4 ? l.length + ' serviços' : l.join(', '))(c.services.filter(x => x.pros.includes(p.id)).map(x => x.name))}</p>${btn('withPro', 'Agendar', '', { id: p.id })}</div>`)}</div></section>
+      <section><h2>Equipe</h2><div class="team">${c.pros.map(p => h`<div>${ava(p)}<h3>${p.name}</h3><p class="small muted">${p.boss ? 'Dono, ' : ''}${(l => l.length > 4 ? l.length + ' serviços' : l.join(', '))(c.services.filter(x => x.pros.includes(p.id)).map(x => x.name))}</p>${btn('withPro', 'Agendar', '', { id: p.id })}</div>`)}</div></section>
       <section><h2>Semana</h2><dl class="week">${[1, 2, 3, 4, 5, 6, 0].map(w => { const d = c.week.find(x => x.weekday === w); return h`<div class="${w === today ? 'now' : ''}"><dt>${cap(date(plus('2027-02-28', w), { weekday: 'long' }))}</dt><dd class="num">${d ? hm(d.start) + ' a ' + hm(d.end) : 'Fechado'}</dd></div>`; })}</dl></section>
       ${s.amenities.length > 0 && h`<section><h2>No local</h2>${signs(s.amenities, AMEN)}</section>`}${s.payments.length > 0 && h`<section><h2>Como pagar</h2>${signs(s.payments, PAY)}</section>`}
       ${c.products.length > 0 && h`<section><h2>Produtos no balcão</h2><ul class="list">${c.products.map(p => h`<li><h3 class="grow">${p.name}</h3><span class="num">${money(p.price_cents)}</span></li>`)}</ul></section>`}`, 'casa');
@@ -374,7 +378,7 @@ const views = {
   },
 };
 let setup;
-const proSub = p => { const n = setup.hours.filter(x => x.pro_id === p.id).length; return n ? `Atende ${plural(n, 'dia', 'dias')} por semana` : 'Sem expediente: não aparece com horários'; };
+const proSub = p => { const n = setup.hours.filter(x => x.pro_id === p.id).length; return n ? `${p.boss ? 'Dono. ' : ''}Atende ${plural(n, 'dia', 'dias')} por semana` : 'Sem expediente: não aparece com horários'; };
 
 function modal(content) { const d = $('#dlg'), was = d.open; d.innerHTML = content; if (!was) d.showModal(); else if (!calm.matches) d.animate([{ opacity: .3, transform: 'scale(.97)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'ease-out' }); return d; }
 function ask(title, text, yes, danger) {
@@ -705,8 +709,8 @@ const acts = {
   logout: () => go(async () => { await api('POST', '/logout'); user = null; seekText = ''; draft = blank(); location.hash = 'entrar'; }),
   service: e => { const v = +e.v, s = draft.services; if (!s.includes(v) && s.length >= 8) throw new Error(MANY); draft.services = s.includes(v) ? s.filter(x => x !== v) : [...s, v]; return render(); },
   prices: async e => { const d = await api('GET', '/admin/setup'), p = d.pros.find(x => x.id === +e.id); formModal('Preços de ' + p.name, 'prices', [h`<p class="small muted">Vale para os próximos agendamentos. Quem já marcou mantém o preço.</p>`, d.services.filter(s => s.pros.includes(p.id)).map(s => reais('s' + s.id, `${s.name} (padrão ${money(s.price_cents)})`, priceOf(s, p.id)))], h`data-id="${p.id}"`); },
-  stepBack: async () => { if (draft.step === 1) { location.hash = 'inicio'; return; } draft.step--; await render(); scrollTo(0, 0); },
-  step: async e => { draft.step = +e.v; await render(); scrollTo(0, 0); },
+  stepBack: async () => { if (draft.step === 1) { location.hash = 'inicio'; return; } draft.step--; await render(); roll(0); },
+  step: async e => { draft.step = +e.v; await render(); roll(0); },
   part: e => { draft.part = e.v; draft.start = null; return render(); },
   withPro: e => { draft.pro = +e.id; draft.step = 1; location.hash = 'agendar'; },
   shot: e => { modal(h`<div class="shot"><img alt="Foto do corte" data-api="/api/cut-photo/${e.id}"><div class="row actions"><button type="button" class="btn main" data-close>Fechar</button>${e.only === undefined && btn('unshot', 'Apagar foto', 'plain danger', { id: e.id })}</div></div>`); },
@@ -721,7 +725,7 @@ const acts = {
   cartQty: async e => { const id = +e.id, l = [...draft.services]; if (+e.v > 0) { if (l.length >= 8) throw new Error(MANY); l.push(id); } else l.splice(l.lastIndexOf(id), 1); await recart(l); },
   cartDrop: e => recart(draft.services.filter(x => x !== +e.id)),
   cartEmpty: () => recart([]),
-  cartGo: async e => { $('#dlg').close(); draft.step = +e.v; await render(); scrollTo(0, 0); },
+  cartGo: async e => { $('#dlg').close(); draft.step = +e.v; await render(); roll(0); },
   less: e => { const s = [...draft.services], i = s.lastIndexOf(+e.v); if (i < 0) return; s.splice(i, 1); draft.services = s; return render(); },
   shop: () => formModal('Barbearia', 'shop', [field('name', 'Nome', val('name', setup.shop)), field('address', 'Endereço', val('address', setup.shop)), field('phone', 'Telefone', val('phone', setup.shop, { type: 'tel' })), h`<label>Sobre (opcional)<textarea name="about" rows="3" maxlength="600">${setup.shop.about}</textarea></label>`, field('whatsapp', 'WhatsApp com DDD (opcional)', val('whatsapp', setup.shop, { type: 'tel', required: null })), field('instagram', 'Perfil do Instagram (opcional)', val('instagram', setup.shop, { required: null })), checks('No local', 'a_', AMEN, setup.shop.amenities), checks('Como pagar', 'p_', PAY, setup.shop.payments)]),
   pro: e => { draft.pro = +e.v; return render(); }, day: e => { draft.day = e.v; return render(); }, slot: async e => { draft.start = +e.v; await render(); apartNotice(); },
@@ -748,7 +752,7 @@ const acts = {
   plan: async e => { if (await ask(e.name, `O pagamento de ${money(+e.price)} é feito na barbearia. O plano começa a valer quando ela confirmar.`, 'Pedir')) await go(() => api('POST', `/plans/${e.id}/request`), 'Plano pedido.'); },
   earnBy: e => { earn.period = e.v; return render(); }, earnNow: () => { earn.day = cfg.today; return render(); },
   earnShift: e => { const n = +e.v, d = earn.day; earn.day = earn.period === 'month' ? n < 0 ? plus(d.slice(0, 8) + '01', -1) : plus(d.slice(0, 8) + '01', 32) : plus(d, n * (earn.period === 'week' ? 7 : 1)); return render(); },
-  earnOpen: e => { earn = { period: earn.period === 'month' ? 'week' : 'day', day: e.v }; scrollTo(0, 0); return render(); },
+  earnOpen: e => { earn = { period: earn.period === 'month' ? 'week' : 'day', day: e.v }; roll(0); return render(); },
   earnLate: e => { agendaDay = e.v; location.hash = 'agenda'; },
   toDay: e => { agendaDay = e.v; return render(); },
   today: () => { agendaDay = cfg.today; return render(); },
@@ -801,7 +805,7 @@ const acts = {
     modal(h`<div class="sheet"><h2>Planilha de ${monthName(m).toLowerCase()}</h2><p class="muted">${plural(d.rows.length, 'lançamento', 'lançamentos')}, com entradas e saídas. Abre no Excel e no Google Planilhas. Traz nomes de clientes, então envie só a quem precisa.</p>${btn('sheetGive', 'Salvar ou compartilhar', 'main wide')}<button type="button" class="btn line wide" data-close>Voltar</button></div>`); },
   sheetGive: () => giveFile(manage.csv),
   finShift: e => { const n = +e.v; fin.month = !n ? cfg.today.slice(0, 7) : n < 0 ? plus(fin.month + '-01', -1).slice(0, 7) : plus(fin.month + '-01', 32).slice(0, 7); return render(); },
-  finOpen: e => { fin.month = e.v; scrollTo(0, 0); return render(); },
+  finOpen: e => { fin.month = e.v; roll(0); return render(); },
   newBill: () => formModal('Nova despesa', 'bill', [...billFields(), pickPay('Ainda não paguei'), h`<label class="check"><input type="checkbox" name="repeat">Repetir todo mês</label>`]),
   bill: e => { const b = manage.bills.find(x => x.id === +e.id); modal(h`<div class="sheet"><h2>${b.name}</h2><p class="muted">${CATS[b.category]}, ${money(b.cents)}</p><div class="opts">${b.paid_day ? btn('billDo', 'Marcar como não paga', '', { id: b.id, to: 'unpay' }) : btn('billPay', 'Marcar como paga', '', { id: b.id })}${btn('billEdit', 'Editar', '', { id: b.id })}${b.repeats ? btn('billDo', 'Parar de repetir', '', { id: b.id, to: 'stop' }) : ''}${btn('billDo', 'Apagar', 'danger', { id: b.id, to: 'remove' })}</div><button type="button" class="btn line wide" data-close>Voltar</button></div>`); },
   billPay: e => howPaid('Como você pagou?', 'A despesa entra nas saídas de hoje.', 'billPaid', e.id),
@@ -923,10 +927,10 @@ async function render() {
   let out; try { out = await views[tab](); } catch (e) { if (!user && tab !== 'entrar') return; const body = h`<h1>Não foi possível abrir</h1><p class="lead">${e.message}</p><div class="actions">${btn('retry', 'Tentar de novo', 'main')}</div>`; out = user ? shell(tab, body, 'erro') : h`<div class="shell bare"><main>${body}</main></div>`; }
   if (n !== seq) return;
   const scroll = $('#days')?.scrollLeft, ae = document.activeElement?.dataset, same = shown === key, wasPage = !!shown?.includes('/'), page = key !== tab;
-  if (page && !same && !wasPage) { fromList = tab === 'conta' ? shown === 'conta' : ['inicio', 'horarios', 'agenda', 'ajustes', 'gestao'].includes(shown); origin = fromList ? shown : { conta: 'conta', horario: 'horarios', cliente: 'agenda', expediente: 'ajustes', gestao: 'gestao', novo: 'agenda', mudar: 'agenda' }[tab]; listY = fromList ? scrollY : 0; }
+  if (page && !same && !wasPage) { fromList = tab === 'conta' ? shown === 'conta' : ['inicio', 'horarios', 'agenda', 'ajustes', 'gestao'].includes(shown); origin = fromList ? shown : { conta: 'conta', horario: 'horarios', cliente: 'agenda', expediente: 'ajustes', gestao: 'gestao', novo: 'agenda', mudar: 'agenda' }[tab]; listY = fromList ? rolled() : 0; }
   $('#app').innerHTML = out; filter(); for (const i of document.querySelectorAll('[data-h]')) i.style.height = i.dataset.h + '%';
   if (same) { if (scroll && $('#days')) $('#days').scrollLeft = scroll; if (ae?.act) [...document.querySelectorAll(`[data-act="${ae.act}"]`)].find(b => b.dataset.v === ae.v && b.dataset.id === ae.id)?.focus({ preventScroll: true }); if (tapped && Date.now() - tapped.t < 1500) { const { act, v, id } = tapped; tapped = null; pop([...document.querySelectorAll(`#app [data-act="${act}"]`)].find(b => b.dataset.v === v && b.dataset.id === id)); } }
-  else { scrollTo(0, wasPage && key === origin ? listY : 0); $('main')?.classList.add(page ? 'push' : wasPage && key === origin ? 'pull' : 'enter'); }
+  else { roll(wasPage && key === origin ? listY : 0); $('main')?.classList.add(page ? 'push' : wasPage && key === origin ? 'pull' : 'enter'); }
   shown = key; glide();
 }
 let tapped;
