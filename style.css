@@ -63,7 +63,7 @@ dialog::backdrop{background:#0c2b30b3}
 .hours{display:grid;gap:10px}.hours fieldset{border:0;border-bottom:1px solid var(--linha);margin:0;padding:0 0 12px;display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
 .hours legend{font-weight:600;padding:0 0 6px}.hours input{padding:4px 6px;min-height:44px;font-size:.92rem}.hours label{font-size:.78rem;font-weight:500}
 #toast{position:fixed;left:50%;top:calc(16px + env(safe-area-inset-top));transform:translate(-50%,-20px);background:var(--barra);color:#fff;border-radius:10px;padding:12px 18px;opacity:0;pointer-events:none;transition:.2s;width:max-content;max-width:calc(100vw - 32px);z-index:9}
-#toast.on{opacity:1;transform:translate(-50%,0)}
+#toast{inset:auto;left:50%;top:calc(16px + env(safe-area-inset-top));margin:0}#toast:not(:popover-open){display:block}#toast.on{opacity:1;transform:translate(-50%,0)}
 @media(min-width:760px){.owner .agenda{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}}
 @media(max-width:480px){.hours fieldset{grid-template-columns:1fr 1fr}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -558,6 +558,9 @@ progress::-webkit-progress-bar{background:var(--linha)}progress::-webkit-progres
 .filepick{position:relative;overflow:hidden;cursor:pointer}.filepick input{position:absolute;inset:0;opacity:0;font-size:0;cursor:pointer}.filepick:focus-within{outline:2px solid var(--tinta);outline-offset:2px}
 .studio input[type=range]{width:100%;accent-color:var(--tinta);padding:0}
 @media(min-width:1000px){.studio{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:36px;align-items:start}.studio>.round,.studio>h1{grid-column:1/-1;justify-self:start}.studio .easel{margin:16px 0 0;top:24px}.studio #arte{max-height:min(70vh,640px);max-width:100%}}
+
+/* Agenda do dono em tela estreita: o valor do dia ganha uma linha só dele */
+@media (max-width:480px){.day-nums{grid-template-columns:repeat(2,minmax(0,1fr))}.day-nums>:last-child{grid-column:1/-1;border-left:0;margin-top:14px}.day-head{flex-wrap:wrap}.day-head .grow{flex:1 1 100%}}
 
 /* Logo ao lado do nome da barbearia */
 .shop-top{display:flex;align-items:center;gap:16px;margin-bottom:14px}.shop-top img{flex:none;border-radius:20px;border:1px solid var(--borda)}.shop-top>div{min-width:0}.shop-top h1,.shop-top p{margin:0}.shop-top p{margin-top:4px}

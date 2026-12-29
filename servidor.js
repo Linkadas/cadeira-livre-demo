@@ -40,7 +40,7 @@ function local(ms) {
   const p = Object.fromEntries(fmt.formatToParts(ms).map(x => [x.type, x.value]));
   return { day: `${p.year}-${p.month}-${p.day}`, min: +p.hour * 60 + +p.minute };
 }
-const validDay = d => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d) &&
+const validDay = d => typeof d === 'string' && d >= '1900' && d < '2100' && /^\d{4}-\d\d-\d\d$/.test(d) &&
   !Number.isNaN(Date.parse(d + 'T00:00:00Z')) && new Date(d + 'T00:00:00Z').toISOString().startsWith(d);
 const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const weekday = d => new Date(d + 'T00:00:00Z').getUTCDay();
@@ -206,6 +206,7 @@ function openDb(path) {
     id INTEGER PRIMARY KEY, bill_id INTEGER NOT NULL DEFAULT 0, month TEXT NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL, cents INTEGER NOT NULL CHECK(cents>0),
     due TEXT NOT NULL, paid_day TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT '', gone INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS expense_bill ON expenses(bill_id,month) WHERE bill_id>0;`);
+  if (!has('staff_entries', 'from_pay')) raw.exec('ALTER TABLE staff_entries ADD COLUMN from_pay INTEGER NOT NULL DEFAULT 0');
   // Administração: estoque, promoções, regras e bloqueio de clientes. Estoque nulo = não controlado.
   if (!has('products', 'stock')) raw.exec('ALTER TABLE products ADD COLUMN stock INTEGER; ALTER TABLE products ADD COLUMN min_stock INTEGER NOT NULL DEFAULT 0; ALTER TABLE products ADD COLUMN cost_cents INTEGER NOT NULL DEFAULT 0');
   if (!has('sales', 'cost_cents')) raw.exec('ALTER TABLE sales ADD COLUMN cost_cents INTEGER NOT NULL DEFAULT 0; ALTER TABLE sales ADD COLUMN tracked INTEGER NOT NULL DEFAULT 0');
@@ -242,6 +243,7 @@ const REMIND = [10, 15, 30, 60, 120, 180, 1440, 2880]; // minutos antes do horá
 
 class Fail extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const bad = msg => { throw new Fail(400, msg); };
+const str = v => typeof v === 'string' || typeof v === 'number' ? String(v) : '';
 const text = (v, label, max = 80, min = 1) => {
   if (typeof v !== 'string' || v.trim().length < min || v.trim().length > max) bad(`Confira o campo ${label}.`);
   return v.trim();
@@ -260,8 +262,8 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     photo: db.get('SELECT v FROM user_photos WHERE user_id=?', u.id)?.v || null });
   const jpeg = v => { const b = Buffer.from(typeof v === 'string' ? v : '', 'base64'); if (b.length < 100 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) bad('Envie uma foto em JPEG.'); return b; };
   const sendJpeg = (c, row) => { if (!row) throw new Fail(404, 'Foto não encontrada.'); c.res.setHeader('Content-Type', 'image/jpeg'); c.res.setHeader('Cache-Control', 'private, max-age=86400'); return Buffer.from(row.bytes); };
-  const isEmail = v => { const e = text(v, 'e-mail', 160).toLowerCase(); if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) bad('Confira o e-mail.'); return e; };
-  const samePass = async c => { throttle('p' + c.user.id); if (!await checkPassword(String(c.body.current || '').slice(0, 200), c.user.pass)) throw new Fail(403, 'A senha atual não confere.'); };
+  const isEmail = v => { const e = text(v, 'e-mail', 160).toLowerCase(); if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) bad('Confira o e-mail.'); if (e.endsWith('@conta.invalid')) bad('Use outro e-mail.'); return e; };
+  const samePass = async c => { throttle('p' + c.user.id); if (!await checkPassword(String(c.body.current || '').slice(0, 200), c.user.pass)) throw new Fail(403, 'A senha atual não confere.'); tries.delete('p' + c.user.id); };
   const cookie = (v, age) => `sid=${v}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${secure ? '; Secure' : ''}`;
   function login(c, user) {
     const t = newToken();
@@ -355,6 +357,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     if (ids.length > 1) for (const id of ids) db.run('UPDATE appointments SET party=? WHERE id=?', ids[0], id);
     return { id: ids[0], ids, starts: parts.map(p => p.start) };
   }
+  place.count = plan => plan.filter((p, k) => !k || plan[k - 1].end !== p.start).length;
   const payBy = v => v === undefined || v === '' ? '' : METHODS.includes(v) ? v : bad('Confira a forma de pagamento.');
   const span = c => {
     const day = c.q.get('day') || today(), period = c.q.get('period') || 'week'; if (!validDay(day) || !['day', 'week', 'month'].includes(period)) bad('Período inválido.');
@@ -418,7 +421,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
   const changed = (r, msg) => { if (!r.changes) throw new Fail(409, msg); return { ok: true }; };
 
   const profile = b => ({ name: text(b.name, 'nome', 80, 2), phone: (() => {
-    const d = String(b.phone || '').replace(/\D/g, ''); if (d.length < 10 || d.length > 13) bad('Informe o celular com DDD.'); return d; })() });
+    const d = str(b.phone).replace(/\D/g, ''); if (d.length < 10 || d.length > 13) bad('Informe o celular com DDD.'); return d; })() });
   // Quem a barbearia cadastra: o celular é opcional.
   const person = b => ({ name: text(b.name, 'nome', 80, 2), phone: b.phone ? profile({ name: 'ok', phone: b.phone }).phone : '' });
   const password = p => { if (typeof p !== 'string' || p.length < 8 || p.length > 200) bad('A senha precisa ter pelo menos 8 caracteres.'); return p; };
@@ -439,15 +442,14 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     'GET /api/session': [null, c => ({ user: c.user ? publicUser(c.user) : null })],
     'POST /api/signup': [null, async c => {
       throttle('s' + c.ip);
-      const p = profile(c.body), email = text(c.body.email, 'e-mail', 160).toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) bad('Confira o e-mail.');
+      const p = profile(c.body), email = isEmail(c.body.email);
       const pass = await hashPassword(password(c.body.password));
       if (db.get('SELECT 1 FROM users WHERE email=?', email)) throw new Fail(409, 'Este e-mail já tem conta. Entre com ele.');
       const id = Number(db.run("INSERT INTO users(name,phone,email,pass,created) VALUES(?,?,?,?,?)", p.name, p.phone, email, pass, now()).lastInsertRowid);
       return login(c, db.get('SELECT * FROM users WHERE id=?', id));
     }],
     'POST /api/login': [null, async c => {
-      const email = String(c.body.email || '').trim().toLowerCase().slice(0, 160), key = 'l' + c.ip + email;
+      const email = str(c.body.email).trim().toLowerCase().slice(0, 160), key = 'l' + c.ip + email;
       throttle(key);
       const u = db.get('SELECT * FROM users WHERE email=?', email);
       const ok = await checkPassword(String(c.body.password || '').slice(0, 200), u?.pass || DUMMY);
@@ -457,13 +459,13 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     }],
     'POST /api/logout': [null, c => { if (c.token) db.run('DELETE FROM sessions WHERE token_hash=?', sha(c.token)); c.res.setHeader('Set-Cookie', cookie('', 0)); return { ok: true }; }],
     'PUT /api/me': ['any', c => {
-      const p = profile(c.body), day = c.body.birthday ?? c.user.birthday, note = text(c.body.note ?? c.user.note, 'observações', 300, 0);
+      const p = (c.user.pro_id ? person : profile)(c.body), day = c.body.birthday ?? c.user.birthday, note = text(c.body.note ?? c.user.note, 'observações', 300, 0);
       if (day && (!validDay(day) || day < '1900-01-01' || day > today())) bad('Confira a data de nascimento.');
       db.run('UPDATE users SET name=?,phone=?,birthday=?,note=? WHERE id=?', p.name, p.phone, day, note, c.user.id); return { ok: true };
     }],
     'PUT /api/me/prefs': ['any', c => {
       const b = c.body, fav = b.fav_pro === undefined ? c.user.fav_pro : int(b.fav_pro, 'profissional', 0, 1e9);
-      if (fav && !db.get('SELECT 1 FROM pros WHERE id=? AND active=1', fav)) bad('Este profissional não está mais disponível.');
+      if (b.fav_pro !== undefined && fav && !db.get('SELECT 1 FROM pros WHERE id=? AND active=1', fav)) bad('Este profissional não está mais disponível.');
       const rem = b.reminders === undefined ? c.user.reminders : JSON.stringify(subset(b.reminders, REMIND, 'os lembretes'));
       db.run('UPDATE users SET fav_pro=?,reminders=? WHERE id=?', fav, rem, c.user.id); return { ok: true };
     }],
@@ -497,9 +499,10 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       return { ok: true };
     }],
     'GET /api/catalog': ['any', () => ({ promos: promosNow(),
-      shop: shop(), services: withPros(db.all('SELECT * FROM services WHERE active=1 ORDER BY name')), pros: prosWithPhoto(), week: week(), now: local(now()),
-      products: db.all('SELECT * FROM products WHERE active=1 ORDER BY name'),
-      plans: db.all('SELECT p.*,s.name service FROM plans p JOIN services s ON s.id=p.service_id WHERE p.active=1 ORDER BY p.price_cents'),
+      // Serviço que ninguém da equipe atual faz não é oferecido.
+      shop: shop(), services: withPros(db.all('SELECT * FROM services WHERE active=1 ORDER BY name')).filter(s => s.pros.length || !db.get('SELECT 1 FROM pros WHERE active=1')), pros: prosWithPhoto(), week: week(), now: local(now()),
+      products: db.all('SELECT id,name,price_cents FROM products WHERE active=1 ORDER BY name'),
+      plans: db.all('SELECT p.*,s.name service FROM plans p JOIN services s ON s.id=p.service_id WHERE p.active=1 AND s.active=1 ORDER BY p.price_cents'),
       rewards: db.all('SELECT * FROM rewards WHERE active=1 ORDER BY cost') })],
     'GET /api/slots': ['any', c => {
       const sv = pickServices((c.q.get('services') || '').split(',').map(Number));
@@ -528,7 +531,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       return db.tx(() => {
         if (!canDo(pro, sv)) throw new Fail(409, 'Este profissional não faz um dos serviços escolhidos.');
         const plan = plansFor(pro, day, sv).find(p => p[0].start === start); if (!plan) throw new Fail(409, 'Este horário acabou de ser ocupado. Escolha outro.');
-        if (db.get("SELECT COUNT(*) n FROM appointments WHERE user_id=? AND status='booked' AND day>=?", c.user.id, today()).n >= rules().max_open) throw new Fail(409, `Você já tem ${rules().max_open} horários marcados.`);
+        if (db.get("SELECT COUNT(*) n FROM appointments WHERE user_id=? AND status='booked' AND day>=?", c.user.id, today()).n + place.count(plan) > rules().max_open) throw new Fail(409, `Você já tem ${rules().max_open} horários marcados.`);
         if (barred(c.user)) throw new Fail(403, 'Fale com a barbearia para marcar um novo horário.');
         return place(c.user.id, pro, day, plan, rem);
       });
@@ -601,7 +604,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       return changed(db.run('DELETE FROM sales WHERE id=?', c.id), 'Esta venda já foi desfeita.');
     })],
     'PUT /api/admin/method/:kind/:id': ['admin', c => {
-      const t = { appt: ['appointments', 'done'], plan: ['purchases', 'active'] }[c.kind], m = payBy(c.body.method) || bad('Escolha a forma de pagamento.'); if (!t) throw new Fail(404, 'Página não encontrada.');
+      const t = { appt: ['appointments', 'done'], plan: ['purchases', 'active'] }[Object.hasOwn({ appt: 1, plan: 1 }, c.kind) ? c.kind : ''], m = payBy(c.body.method) || bad('Escolha a forma de pagamento.'); if (!t) throw new Fail(404, 'Página não encontrada.');
       return changed(db.run(`UPDATE ${t[0]} SET method=? WHERE id=? AND status='${t[1]}'`, m, c.id), 'Recebimento não encontrado.');
     }],
     'POST /api/admin/close': ['admin', c => {
@@ -637,7 +640,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     }],
     'PUT /api/admin/rules': ['admin', c => { const b = c.body; db.run('UPDATE rules SET cancel_min=?,horizon=?,max_open=?,miss_limit=?,goal_cents=? WHERE id=1', [0, 30, 60, 120, 180, 360, 720, 1440].includes(b.cancel_min) ? b.cancel_min : bad('Confira o prazo para cancelar.'), int(b.horizon, 'dias de antecedência', 1, 90), int(b.max_open, 'horários por cliente', 1, 20), int(b.miss_limit, 'limite de faltas', 0, 20), int(b.goal_cents, 'meta', 0, 1e10)); return { ok: true }; }],
     'POST /api/admin/clients/:id/:action': ['admin', c => {
-      const q = { block: 'blocked=1', free: 'blocked=0,miss_from=(SELECT COALESCE(MAX(id),0) FROM appointments)', mute: 'no_promo=1', unmute: 'no_promo=0', sent: 'last_promo=?' }[c.action]; if (!q) throw new Fail(404, 'Página não encontrada.');
+      const q = { block: 'blocked=1', free: 'blocked=0,miss_from=(SELECT COALESCE(MAX(id),0) FROM appointments WHERE user_id=users.id AND status=\'noshow\')', mute: 'no_promo=1', unmute: 'no_promo=0', sent: 'last_promo=?' }[['block', 'free', 'mute', 'unmute', 'sent'].includes(c.action) ? c.action : '']; if (!q) throw new Fail(404, 'Página não encontrada.');
       return changed(db.run(`UPDATE users SET ${q} WHERE id=? AND role='client'`, ...(c.action === 'sent' ? [today()] : []), c.id), 'Cliente não encontrado.');
     }],
     'GET /api/admin/promos': ['admin', () => ({ today: today(), shop: shop().name, services: db.all('SELECT id,name FROM services WHERE active=1 ORDER BY name'), promos: db.all('SELECT * FROM promos WHERE active=1 ORDER BY to_day DESC,id DESC LIMIT 40') })],
@@ -722,17 +725,20 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       const month = monthOf(c.body.month), method = payBy(c.body.method) || bad('Escolha a forma de pagamento.'); if (month > today().slice(0, 7)) bad('Escolha um mês até o atual.');
       return db.tx(() => {
         const s = staffAt(c.id), o = owed(s, month), end = monthEnd(month); if (!(o.salary || o.commission || o.bonus || o.discount || o.advance)) throw new Fail(409, 'Não há nada a pagar neste mês.');
-        if (o.total < 0) throw new Fail(409, 'Os vales e descontos passam do valor a pagar. O resto fica para o próximo acerto.');
+        if (o.total < 0 && !(o.salary || o.commission || o.bonus)) throw new Fail(409, 'Ainda não há salário ou comissão para descontar os vales.');
         if (o.total !== c.body.amount) throw new Fail(409, 'O valor mudou. Confira de novo antes de registrar.');
-        const id = Number(db.run('INSERT INTO staff_pays(staff_id,month,day,salary_cents,commission_cents,bonus_cents,discount_cents,advance_cents,total_cents,method,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.id, month, today(), o.salary, o.commission, o.bonus, o.discount, o.advance, o.total, method, now()).lastInsertRowid);
+        const id = Number(db.run('INSERT INTO staff_pays(staff_id,month,day,salary_cents,commission_cents,bonus_cents,discount_cents,advance_cents,total_cents,method,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.id, month, today(), o.salary, o.commission, o.bonus, o.discount, o.advance, Math.max(0, o.total), method, now()).lastInsertRowid);
         db.run('UPDATE staff_entries SET pay_id=? WHERE staff_id=? AND pay_id=0 AND day<=?', id, s.id, end);
-        if (o.commission) { const from = db.get("SELECT MIN(day) d FROM appointments WHERE status='done' AND payout=0 AND pro_id=? AND day<=?", s.pro_id, end).d;
+        if (o.total < 0) db.run("INSERT INTO staff_entries(staff_id,kind,cents,day,method,note,from_pay,created) VALUES(?,'desconto',?,?,'','Resto do acerto anterior',?,?)", s.id, -o.total, nextMonth(month) + '-01', id, now());
+        if (o.n) { const from = db.get("SELECT MIN(day) d FROM appointments WHERE status='done' AND payout=0 AND pro_id=? AND day<=?", s.pro_id, end).d;
           const p = Number(db.run('INSERT INTO payouts(pro_id,from_day,to_day,n,base_cents,percent,amount_cents,day,method,pay_id,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.pro_id, from, end, o.n, o.base, o.percent, o.commission, today(), method, id, now()).lastInsertRowid);
           db.run("UPDATE appointments SET payout=? WHERE status='done' AND payout=0 AND pro_id=? AND day<=?", p, s.pro_id, end); }
-        return { id, total: o.total };
+        return { id, total: Math.max(0, o.total) };
       });
     }],
     'DELETE /api/admin/wages/:id': ['admin', c => db.tx(() => {
+      if (db.get('SELECT 1 FROM staff_entries WHERE from_pay=? AND pay_id>0', c.id)) throw new Fail(409, 'O resto deste acerto já entrou em outro pagamento. Desfaça o outro antes.');
+      if (c.id) db.run('DELETE FROM staff_entries WHERE from_pay=?', c.id);
       db.run('UPDATE staff_entries SET pay_id=0 WHERE pay_id=?', c.id); db.run('UPDATE appointments SET payout=0 WHERE payout IN(SELECT id FROM payouts WHERE pay_id=?)', c.id); db.run('DELETE FROM payouts WHERE pay_id=?', c.id);
       return changed(db.run('DELETE FROM staff_pays WHERE id=?', c.id), 'Este pagamento já foi desfeito.');
     })],
@@ -763,7 +769,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         ...JSON.parse(a.reminders || c.user.reminders).map(m => m % 60 ? `-PT${m}M` : `-PT${m / 60}H`).flatMap(t => ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Seu horário na barbearia', 'TRIGGER:' + t, 'END:VALARM']), 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
     }],
     'POST /api/plans/:id/request': ['client', c => {
-      const p = db.get('SELECT * FROM plans WHERE id=? AND active=1', c.id) || bad('Este plano não está mais à venda.');
+      const p = db.get('SELECT * FROM plans WHERE id=? AND active=1 AND service_id IN(SELECT id FROM services WHERE active=1)', c.id) || bad('Este plano não está mais à venda.');
       if (db.get("SELECT 1 FROM purchases WHERE user_id=? AND plan_id=? AND status='pending'", c.user.id, p.id)) throw new Fail(409, 'Você já pediu este plano. Pague na barbearia para ativar.');
       db.run('INSERT INTO purchases(user_id,plan_id,name,kind,service_id,credits,price_cents,days,created) VALUES(?,?,?,?,?,?,?,?,?)', c.user.id, p.id, p.name, p.kind, p.service_id, p.credits, p.price_cents, p.days, now());
       return { ok: true };
@@ -797,7 +803,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     'GET /api/admin/client/:id': ['staff', c => {
       const u = db.get("SELECT id,name,phone,note,walkin,blocked,miss_from,no_promo,(SELECT v FROM user_photos f WHERE f.user_id=users.id) photo FROM users WHERE id=? AND role='client'", c.id); if (!u) throw new Fail(404, 'Cliente não encontrado.');
       u.barred = barred(u); u.missed = db.get("SELECT COUNT(*) n FROM appointments WHERE user_id=? AND status='noshow'", u.id).n; delete u.blocked; delete u.miss_from;
-      const cuts = withItems(db.all("SELECT a.id,a.day,a.start_min,a.status,a.cut_note,p.name pro FROM appointments a JOIN pros p ON p.id=a.pro_id WHERE a.user_id=? AND a.day<=? AND a.status IN('booked','done') ORDER BY a.day DESC,a.start_min DESC LIMIT 60", u.id, today()));
+      const cuts = withItems(db.all("SELECT a.id,a.pro_id,a.day,a.start_min,a.status,a.cut_note,p.name pro FROM appointments a JOIN pros p ON p.id=a.pro_id WHERE a.user_id=? AND a.day<=? AND a.status IN('booked','done') ORDER BY a.day DESC,a.start_min DESC LIMIT 60", u.id, today()));
       for (const a of cuts) a.cuts = cutsOf(a.id);
       return { client: u, cuts };
     }],
@@ -813,6 +819,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       return db.tx(() => {
         const a = db.get('SELECT * FROM appointments WHERE id=?', c.id); if (!a) throw new Fail(404, 'Agendamento não encontrado.'); own(c, a.pro_id);
         if (to !== 'cancelled' && a.day > today()) throw new Fail(409, 'Este atendimento ainda não aconteceu.');
+        if (to === 'noshow' && toUtc(a.day, a.start_min) > now()) throw new Fail(409, 'Este horário ainda não começou.');
         changed(db.run("UPDATE appointments SET status=? WHERE id=? AND status='booked'", to, a.id), 'Este atendimento já foi encerrado.');
         if (to !== 'done') return { ok: true };
         let paid = 0, points = 0;
@@ -884,7 +891,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       own(c, c.id);
       if (!Array.isArray(c.body.hours) || c.body.hours.length > 7) bad('Confira os horários.');
       if (!db.get('SELECT 1 FROM pros WHERE id=?', c.id)) throw new Fail(404, 'Profissional não encontrado.');
-      const rows = c.body.hours.map(h => {
+      const rows = c.body.hours.map(h => { if (!h || typeof h !== 'object') bad('Confira os horários.');
         const d = int(h.weekday, 'dia', 0, 6), s = int(h.start, 'abertura', 0, 1439), e = int(h.end, 'fechamento', 1, 1440);
         const has = h.breakStart != null || h.breakEnd != null;
         const bs = has ? int(h.breakStart, 'pausa', 0, 1439) : null, be = has ? int(h.breakEnd, 'pausa', 1, 1440) : null;
@@ -927,12 +934,13 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       return db.tx(() => {
         const r = changed(db.run(`UPDATE ${c.kind} SET ${k.map(x => x + '=?')} WHERE id=?`, ...Object.values(v), c.id), 'Item não encontrado.');
         if (c.kind === 'services') linkPros(c.id, c.body.pros);
+        if (c.kind === 'pros') db.run('UPDATE users SET name=? WHERE pro_id=?', v.name, c.id);
         return r;
       });
     }],
     'DELETE /api/admin/:kind/:id': ['admin', c => {
       if (!Object.hasOwn(catalog, c.kind)) throw new Fail(404, 'Página não encontrada.');
-      if (c.kind === 'pros' && db.get("SELECT 1 FROM appointments WHERE pro_id=? AND status='booked' AND day>=?", c.id, today())) throw new Fail(409, 'Este profissional ainda tem clientes marcados.');
+      if (c.kind === 'pros' && db.get("SELECT 1 FROM appointments WHERE pro_id=? AND status='booked'", c.id)) throw new Fail(409, 'Este profissional ainda tem horários em aberto. Conclua, marque falta ou cancele antes, inclusive nos dias passados.');
       if (c.kind === 'pros') db.tx(() => dropAccess(c.id));
       return changed(db.run(`UPDATE ${c.kind} SET active=0 WHERE id=?`, c.id), 'Item não encontrado.');
     }],
@@ -965,7 +973,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     const json = (s, o) => { res.statusCode = s; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(o)); };
     try {
-      const url = new URL(req.url, 'http://x');
+      const url = new URL('http://x' + (req.url.startsWith('/') ? req.url : '/'));
       if (!url.pathname.startsWith('/api/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') throw new Fail(405, 'Método não aceito.');
         let rel; try { rel = decodeURIComponent(url.pathname); } catch { return bad('Endereço inválido.'); }

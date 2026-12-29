@@ -26,11 +26,11 @@ async function api(method, path, body) {
   let r; try { r = await fetch('/api' + path, { method, headers: body || method !== 'GET' ? { 'Content-Type': 'application/json' } : {}, body: method === 'GET' ? undefined : JSON.stringify(body || {}) }); }
   catch { throw new Error('Sem conexão com a barbearia. Confira a internet.'); }
   const d = await r.json();
-  if (r.status === 401 && user) { user = null; render(); }
+  if (r.status === 401 && user) { user = null; if ($('#dlg').open) $('#dlg').close(); render(); }
   if (!r.ok) throw new Error(d.error);
   return d;
 }
-let timer; function toast(m) { const t = $('#toast'); t.textContent = m; t.className = 'on'; clearTimeout(timer); timer = setTimeout(() => t.className = '', 3800); }
+let timer; function toast(m) { const t = $('#toast'); t.textContent = m; if (t.showPopover) { if (t.matches(':popover-open')) t.hidePopover(); t.showPopover(); } t.className = 'on'; clearTimeout(timer); timer = setTimeout(() => t.className = '', 3800); }
 
 const icon = { gestao: 'M4 8h16v12H4zM9 8V5h6v3M4 13h16', expediente: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2', ganhos: 'M4 20h16M7 20v-7M12 20V5M17 20v-10', horarios: 'M12 4a8 8 0 100 16 8 8 0 000-16zM12 8v4l3 2', inicio: 'M4 11l8-7 8 7v9H4zM10 20v-6h4v6', agendar: 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5', clube: 'M12 4l2.5 5 5.5.8-4 3.900 1 5.500-5-2.700-5 2.700 1-5.500-4-3.900 5.500-.800z', conta: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c1-5 4-6 8-6s7 1 8 6',
   agenda: 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5', balcao: 'M3 10h18v10H3zM6 10V5h12v5M8 15h8', ajustes: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6' };
@@ -122,14 +122,14 @@ const views = {
   },
 
   async agendar() {
-    const c = await api('GET', '/catalog'), d = draft;
-    d.services = d.services.filter(id => c.services.some(s => s.id === id)); d.day ??= cfg.today; if (!d.services.length) d.step = 1;
+    const n = seq, c = await api('GET', '/catalog'), d = draft; if (n !== seq) return;
+    d.services = d.services.filter(id => c.services.some(s => s.id === id)); if (!d.day || d.day < cfg.today) d.day = cfg.today; if (!d.services.length) d.step = 1;
     const sel = d.services.map(id => c.services.find(s => s.id === id)), qty = id => d.services.filter(x => x === id).length;
     const cost = (s, p = d.pro) => priceOn(c.promos, s, d.day, p), sum = p => sel.reduce((n, s) => n + cost(s, p), 0), tag = (s, p = d.pro) => cost(s, p) < priceOf(s, p) ? h`<s class="muted">${money(priceOf(s, p))}</s> ${money(cost(s, p))}` : money(priceOf(s, p)), dur = sel.reduce((n, s) => n + s.minutes, 0), what = names({ items: sel });
     const pros = c.pros.filter(p => sel.every(s => s.pros.includes(p.id))); if (!pros.some(p => p.id === d.pro)) d.pro = (pros.find(p => p.id === user.fav_pro) || pros[0])?.id ?? null;
     const total = sum(d.pro), sums = pros.map(p => sum(p.id)), least = Math.min(...sums), vary = sums.some(x => x !== least), cheap = s => s.pros.reduce((a, b) => cost(s, b) < cost(s, a) ? b : a, s.pros[0]), from = s => s.pros.some(p => cost(s, p) !== cost(s, cheap(s)));
     const { slots, plans } = d.step > 1 && d.pro ? await api('GET', `/slots?services=${d.services}&pro=${d.pro}&day=${d.day}`) : { slots: [], plans: {} };
-    $('#aviso.apart')?.remove(); grid = { slots, plans };
+    if (n !== seq) return; $('#aviso.apart')?.remove(); grid = { slots, plans };
     const also = l => l.slice(1).map(p => hm(p.start)).join(' e ');
     if (d.step > 1 && !slots.includes(d.start)) { d.start = null; d.step = 2; }
     const plan = plans[d.start], split = gap(plan), steps = ['Serviço', 'Horário', 'Confirmar'], pro = c.pros.find(p => p.id === d.pro);
@@ -241,7 +241,7 @@ const views = {
   },
 
   async agenda() {
-    const d = await api('GET', '/admin/day?day=' + (agendaDay || cfg.today)); agendaDay = d.day; cfg.today = d.today;
+    const n = seq, d = await api('GET', '/admin/day?day=' + (agendaDay || cfg.today)); if (n !== seq) return; agendaDay = d.day; cfg.today = d.today;
     const st = { done: 'Atendido', noshow: 'Não compareceu' }, open = d.appointments.filter(a => a.status === 'booked'), total = d.appointments.filter(a => a.status !== 'noshow').reduce((n, a) => n + (a.status === 'done' ? a.paid_cents : a.items.reduce((m, i) => m + i.price_cents, 0)), 0);
     const first = plus(d.day, -((new Date(d.day + 'T12:00').getDay() + 6) % 7)), week = [0, 1, 2, 3, 4, 5, 6].map(n => plus(first, n));
     return shell('agenda', h`<div class="day-head"><div class="grow"><h1>${longDay(d.day)}</h1><p class="muted">${cap(date(d.day, { day: 'numeric', month: 'long' }))}</p></div>${d.day !== d.today && btn('today', 'Hoje', 'line mini')}${[[-7, 'Semana anterior', 'M15 5l-7 7 7 7'], [7, 'Próxima semana', 'M9 5l7 7-7 7']].map(([v, l, p]) => h`<button type="button" class="round" data-act="shift" data-v="${v}" aria-label="${l}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${p}"/></svg></button>`)}</div>
@@ -260,7 +260,7 @@ const views = {
       <div class="guest">${u.photo ? h`<img class="ava" alt="" data-api="/api/admin/client-photo/${u.id}?v=${u.photo}">` : h`<span class="ava" aria-hidden="true">${u.name[0]}</span>`}<div class="grow"><h1>${u.name}</h1><p class="muted">${seen ? plural(seen, 'atendimento', 'atendimentos') : 'Primeira visita'}</p></div>${u.phone && h`<a class="btn line mini" href="tel:${u.phone}" aria-label="Ligar para ${u.name}">Ligar</a>`}</div>
       <div class="row actions">${btn('newFor', 'Marcar horário', 'main', { id: u.id })}${u.phone && h`<a class="btn line" target="_blank" rel="noopener noreferrer" href="${wa(u.phone)}">WhatsApp</a>`}${u.walkin === 1 && !user.pro_id && btn('editClient', 'Editar', 'line', { id: u.id, name: u.name, phone: u.phone })}</div>${!user.pro_id && h`<div class="card"><div class="row between"><div class="grow"><h3>${u.barred ? 'Bloqueado para marcar' : 'Pode marcar pelo app'}</h3><p class="small muted">${plural(u.missed, 'falta', 'faltas')} até hoje</p></div>${btn('clientDo', u.barred ? 'Liberar' : 'Bloquear', u.barred ? 'line mini' : 'plain danger', { id: u.id, to: u.barred ? 'free' : 'block' })}</div><div class="row between split"><div class="grow"><h3>${u.no_promo ? 'Não recebe divulgação' : 'Recebe divulgação'}</h3></div>${btn('clientDo', u.no_promo ? 'Voltar a enviar' : 'Não enviar', 'line mini', { id: u.id, to: u.no_promo ? 'unmute' : 'mute' })}</div></div>`}${u.note && h`<p class="note-box">${u.note}</p>`}
       ${last && h`<section><h2>Último corte com foto</h2><button type="button" class="hero" data-act="shot" data-id="${last.cuts[0]}" aria-label="Abrir a foto do último corte"><img alt="" data-api="/api/cut-photo/${last.cuts[0]}"></button><p class="muted">${cap(date(last.day, { day: 'numeric', month: 'long' }))}, com ${last.pro}</p>${last.cut_note && h`<p class="note-box">${last.cut_note}</p>`}</section>`}
-      <section><h2>Histórico</h2>${cuts.length ? cuts.map(a => h`<div class="card cut"><h3>${names(a)}</h3><p class="small muted">${cap(date(a.day, { day: 'numeric', month: 'long', year: 'numeric' }))}, com ${a.pro}${a.status === 'booked' ? ', ainda não concluído' : ''}</p>${grid(a)}${a.cut_note && h`<p class="note-box">${a.cut_note}</p>`}<div class="row actions">${a.cuts.length < 6 && btn('cutPhoto', 'Pôr foto', 'line', { id: a.id })}${btn('cutNote', a.cut_note ? 'Mudar anotação' : 'Anotar como foi', 'plain', { id: a.id })}</div></div>`) : h`<p class="muted">Nenhum atendimento até hoje. As fotos entram a partir do dia do corte.</p>`}</section>
+      <section><h2>Histórico</h2>${cuts.length ? cuts.map(a => h`<div class="card cut"><h3>${names(a)}</h3><p class="small muted">${cap(date(a.day, { day: 'numeric', month: 'long', year: 'numeric' }))}, com ${a.pro}${a.status === 'booked' ? ', ainda não concluído' : ''}</p>${grid(a)}${a.cut_note && h`<p class="note-box">${a.cut_note}</p>`}${(!user.pro_id || user.pro_id === a.pro_id) && h`<div class="row actions">${a.cuts.length < 6 && btn('cutPhoto', 'Pôr foto', 'line', { id: a.id })}${btn('cutNote', a.cut_note ? 'Mudar anotação' : 'Anotar como foi', 'plain', { id: a.id })}</div>`}</div>`) : h`<p class="muted">Nenhum atendimento até hoje. As fotos entram a partir do dia do corte.</p>`}</section>
       <p class="small muted">Peça ao cliente antes de fotografar. Ele também vê as fotos no app e pode apagar.</p></div>`, 'cliente');
   },
   async balcao() {
@@ -301,19 +301,19 @@ const views = {
         <div class="parts" role="group" aria-label="Cliente">${[['', 'Já é cliente'], ['1', 'Cliente novo']].map(([v, n]) => h`<button type="button" data-act="nbNew" data-v="${v}" aria-pressed="${String(nb.fresh === !!v)}">${n}</button>`)}</div>
         ${nb.fresh ? h`<div class="fields">${field('n', 'Nome', { 'data-nb': 'name', value: nb.name, autocomplete: 'off', maxlength: 80 })}${field('p', 'Celular com DDD (opcional)', { type: 'tel', 'data-nb': 'phone', value: nb.phone, autocomplete: 'off', required: null })}</div>`
         : h`<input type="search" data-nb="q" value="${nb.q}" placeholder="Buscar por nome ou celular" aria-label="Buscar cliente"><div class="menu picks" data-clis="novo">${l.clients.map(x => h`<button type="button" class="line-item" data-cli="${fold(x.name)} ${x.phone}" data-act="nbWho" data-v="${x.id}"><span class="grow"><h3>${x.name}</h3><span class="small muted">${phoneText(x.phone)}</span></span></button>`)}</div><p class="muted" id="semcli" hidden>Ninguém com esse nome. Toque em Cliente novo.</p>`}`}</section>
-      <section><h2>Serviços</h2><div class="chips" role="group" aria-label="Serviços">${c.services.map(x => h`<button type="button" data-act="nbService" data-v="${x.id}" aria-pressed="${String(nb.services.includes(x.id))}">${x.name}, ${money(priceOf(x, nb.pro))}</button>`)}</div></section>
+      <section><h2>Serviços</h2><div class="chips" role="group" aria-label="Serviços">${c.services.map(x => h`<button type="button" data-act="nbService" data-v="${x.id}" aria-pressed="${String(nb.services.includes(x.id))}">${x.name}, ${money(priceOn(c.promos, x, nb.day, nb.pro))}</button>`)}</div></section>
       ${!sv.length ? h`<p class="muted actions">Escolha um serviço para ver os horários.</p>` : !pros.length ? h`<p class="muted actions">Nenhum profissional faz todos esses serviços.</p>` : h`${whenPick(c.week, pros, nb, slots, 'nb')}
       <section><label>Ou outra hora, para encaixe<input type="time" data-nb="t" value="${nb.t}"></label><p class="small muted">Use se a hora não está na lista. O app só recusa se já houver alguém ou se for fora do expediente.</p></section>
       <div class="actions">${btn('nbSave', 'Marcar horário', 'main wide')}</div>`}</div>`, 'novo');
   },
   async mudar() {
     const id = +sub() || 0; if (mv.id !== id) mv = { id, pro: null, day: null, start: null };
-    const d = await api('GET', `/admin/moves/${id}?pro=${mv.pro || ''}&day=${mv.day || ''}`), a = d.appt; mv.pro = d.pro; mv.day = d.day; if (!d.slots.includes(mv.start)) mv.start = null;
+    const n = seq, d = await api('GET', `/admin/moves/${id}?pro=${mv.pro || ''}&day=${mv.day || ''}`), a = d.appt; if (n !== seq) return; mv.pro = d.pro; mv.day = d.day; if (!d.slots.includes(mv.start)) mv.start = null;
     return shell('agenda', h`<div class="page folder">${backTo('a Agenda')}<h1>Mudar horário</h1><p class="lead">${a.client}, ${names(a)}. Hoje está em ${longDay(a.day).toLowerCase()}, às ${hm(a.start_min)}, com ${a.pro_name}.</p>${whenPick(d.week, d.pros, mv, d.slots, 'mv')}
       <div class="actions">${btn('mvSave', 'Salvar novo horário', 'main wide')}</div><p class="small muted actions">O app não avisa o cliente. Combine com ele antes.</p></div>`, 'novo');
   },
   async ganhos() {
-    const d = await api('GET', `/admin/earnings?period=${earn.period}&day=${earn.day || cfg.today}`); earn.day = d.day; cfg.today = d.today;
+    const n = seq, d = await api('GET', `/admin/earnings?period=${earn.period}&day=${earn.day || cfg.today}`); if (n !== seq) return; earn.day = d.day; cfg.today = d.today;
     const sum = (l, k) => l.reduce((n, x) => n + x[k], 0), visits = sum(d.days, 'visits'), plans = sum(d.days, 'plans'), sold = sum(d.days, 'sales'), count = sum(d.days, 'count'), here = d.from <= d.today && d.to >= d.today;
     const dm = x => date(x, { day: 'numeric', month: 'long' }), title = { day: () => longDay(d.day), week: () => here ? 'Esta semana' : `${+d.from.slice(8)} a ${+d.to.slice(8)} ${date(d.to, { month: 'short' }).replace('.', '')}`, month: () => cap(date(d.from, { month: 'long' })) }[d.period]();
     const under = { day: cap(dm(d.day)), week: here ? `${dm(d.from)} a ${dm(d.to)}` : cap(date(d.to, { month: 'long', year: 'numeric' })), month: here ? 'Este mês' : d.from.slice(0, 4) }[d.period];
@@ -371,7 +371,7 @@ const val = (n, x, o = {}) => ({ value: x?.[n] ?? '', ...o });
 const forms = {
   services: x => [field('name', 'Nome', val('name', x)), h`<div class="two">${field('minutes', 'Duração em minutos', val('minutes', x, { type: 'number', min: 5, max: 480 }))}${field('price', 'Preço em reais', { type: 'number', min: 0, step: '0.01', value: x ? x.price_cents / 100 : '' })}</div>`, field('points', 'Pontos que o cliente ganha', val('points', x, { type: 'number', min: 0 })), setup.pros.length > 0 && h`<fieldset class="checks"><legend>Quem faz</legend>${setup.pros.map(p => h`<label><input type="checkbox" name="pro_${p.id}" ${new Raw(!x || x.pros.includes(p.id) ? 'checked' : '')}>${p.name}</label>`)}</fieldset>`],
   pros: x => [field('name', 'Nome', val('name', x))],
-  plans: x => [field('name', 'Nome', val('name', x)), h`<label>Tipo<select name="kind"><option value="package">Pacote</option><option value="subscription" ${new Raw(x?.kind === 'subscription' ? 'selected' : '')}>Assinatura</option></select></label><label>Serviço incluído<select name="service_id">${setup.services.map(s => h`<option value="${s.id}" ${new Raw(s.id === x?.service_id ? 'selected' : '')}>${s.name}</option>`)}</select></label><div class="two">${field('credits', 'Quantidade de usos', val('credits', x, { type: 'number', min: 1, max: 100 }))}${field('days', 'Validade em dias', val('days', x, { type: 'number', min: 1, max: 730 }))}</div>`, field('price', 'Preço em reais', { type: 'number', min: 0, step: '0.01', value: x ? x.price_cents / 100 : '' })],
+  plans: x => [field('name', 'Nome', val('name', x)), h`<label>Tipo<select name="kind"><option value="package">Pacote</option><option value="subscription" ${new Raw(x?.kind === 'subscription' ? 'selected' : '')}>Assinatura</option></select></label><label>Serviço incluído<select name="service_id">${x && !setup.services.some(s => s.id === x.service_id) && h`<option value="${x.service_id}" selected>${x.service} (removido)</option>`}${setup.services.map(s => h`<option value="${s.id}" ${new Raw(s.id === x?.service_id ? 'selected' : '')}>${s.name}</option>`)}</select></label><div class="two">${field('credits', 'Quantidade de usos', val('credits', x, { type: 'number', min: 1, max: 100 }))}${field('days', 'Validade em dias', val('days', x, { type: 'number', min: 1, max: 730 }))}</div>`, field('price', 'Preço em reais', { type: 'number', min: 0, step: '0.01', value: x ? x.price_cents / 100 : '' })],
   products: x => [field('name', 'Nome', val('name', x)), field('price', 'Preço em reais', { type: 'number', min: 0, step: '0.01', value: x ? x.price_cents / 100 : '' })],
   rewards: x => [field('name', 'Nome', val('name', x)), field('cost', 'Custo em pontos', val('cost', x, { type: 'number', min: 1 }))],
 };
@@ -397,12 +397,15 @@ async function sendCut(file, id) {
 let sched = { id: 0, w: 1, d: null };
 const dayName = w => date(plus('2027-02-28', w), { weekday: 'long' });
 const listOf = r => { const l = []; for (let t = r.start_min; t < r.end_min; t += r.step) if (r.break_start === null || t < r.break_start || t >= r.break_end) l.push(t); return l; };
-async function saveSched(change, msg) {
-  const hours = change(sched.d.hours).map(r => ({ weekday: r.weekday, start: r.start_min, end: r.end_min, breakStart: r.break_start, breakEnd: r.break_end, step: r.step, times: r.times }));
-  const { outside } = await api('PUT', `/admin/pros/${sched.id}/hours`, { hours }); await render();
+let schedLine = Promise.resolve();
+// Um toque de cada vez, sempre no profissional em que o toque aconteceu.
+const saveSched = (change, msg) => { const s = sched, run = schedLine.then(() => putSched(s, change, msg)); schedLine = run.catch(() => {}); return run; };
+async function putSched(s, change, msg) {
+  const next = change(s.d.hours), hours = next.map(r => ({ weekday: r.weekday, start: r.start_min, end: r.end_min, breakStart: r.break_start, breakEnd: r.break_end, step: r.step, times: r.times }));
+  const { outside } = await api('PUT', `/admin/pros/${s.id}/hours`, { hours }); s.d = { ...s.d, hours: next }; await render();
   const warn = outside ? `${plural(outside, 'cliente marcado ficou', 'clientes marcados ficaram')} fora do expediente. Veja na Agenda.` : ''; if (warn || msg) toast(warn || msg);
 }
-const saveRow = (change, msg) => saveSched(l => l.map(r => r.weekday === sched.w ? change(r) : r), msg);
+const saveRow = (change, msg) => { const w = sched.w; return saveSched(l => l.map(r => r.weekday === w ? change(r) : r), msg); };
 // Gestão
 const freshBook = () => ({ route: -1, client: null, fresh: false, q: '', name: '', phone: '', services: [], pro: null, day: null, start: null, t: '' });
 let nb = freshBook(), mv = { id: 0 }, people = { q: '', f: '' }, cashDay = null, comm = { period: 'week', day: null };
@@ -423,7 +426,7 @@ const manage = {
         <div class="row actions">${btn('newFor', 'Marcar', 'line', { id: x.id })}${x.phone && h`<a class="btn line" target="_blank" rel="noopener noreferrer" href="${wa(x.phone)}">WhatsApp</a>`}</div></div>`)}</div><p class="muted actions" id="semcli" hidden>Nenhum cliente aqui.</p></div>`, 'gestor');
   },
   async caixa() {
-    const d = await api('GET', '/admin/cash?day=' + (cashDay || cfg.today)); cashDay = d.day; cfg.today = d.today; manage.cash = d; const now = d.day === d.today, x = d.closing, gone = d.outs.reduce((n, o) => n + o.cents, 0), all = [...d.appts.map(a => ({ ...a, k: 'appt' })), ...d.plans.map(a => ({ ...a, k: 'plan' })), ...d.sales.map(a => ({ ...a, k: 'sale' }))], diff = x && x.counted_cents - x.expected_cents;
+    const n = seq, d = await api('GET', '/admin/cash?day=' + (cashDay || cfg.today)); if (n !== seq) return; cashDay = d.day; cfg.today = d.today; manage.cash = d; const now = d.day === d.today, x = d.closing, gone = d.outs.reduce((n, o) => n + o.cents, 0), all = [...d.appts.map(a => ({ ...a, k: 'appt' })), ...d.plans.map(a => ({ ...a, k: 'plan' })), ...d.sales.map(a => ({ ...a, k: 'sale' }))], diff = x && x.counted_cents - x.expected_cents;
     return shell('gestao', h`<div class="page">${backTo('Gestão')}${headDay('Caixa', longDay(d.day), now, 'cashShift')}
       <div class="card earn"><p class="muted">Recebido no dia</p><strong class="total num">${money(d.total)}</strong><dl>${Object.keys(BY).filter(k => k || d.by['']).map(k => h`<div><dt>${BY[k]}</dt><dd class="num">${money(d.by[k])}</dd></div>`)}</dl></div>
       ${d.open > 0 && d.day <= d.today && h`<p class="small muted actions">${plural(d.open, 'atendimento deste dia ainda não foi concluído', 'atendimentos deste dia ainda não foram concluídos')} na Agenda.</p>`}
@@ -495,7 +498,7 @@ const manage = {
       <div class="actions">${btn('artGive', 'Salvar ou compartilhar', 'main wide')}</div></div></div>`, 'gestor');
   },
   async relatorios() {
-    const d = await api('GET', '/admin/report?month=' + monthNow()); fin.month = d.month; cfg.today = d.today; const all = d.done + d.missed, hs = Object.entries(d.hours).sort((a, b) => a[0] - b[0]), row = (n, v) => h`<div><dt>${n}</dt><dd class="num">${v}</dd></div>`;
+    const n = seq, d = await api('GET', '/admin/report?month=' + monthNow()); if (n !== seq) return; fin.month = d.month; cfg.today = d.today; const all = d.done + d.missed, hs = Object.entries(d.hours).sort((a, b) => a[0] - b[0]), row = (n, v) => h`<div><dt>${n}</dt><dd class="num">${v}</dd></div>`;
     const meters = l => { const top = Math.max(...l.map(x => x[1])); return h`<div class="meters">${l.map(([n, v]) => h`<div><span>${n}</span><progress max="${top}" value="${v}">${v}</progress><strong class="num">${v}</strong></div>`)}</div>`; };
     return shell('gestao', h`<div class="page">${backTo('Gestão')}${headMonth('Relatórios')}
       <div class="card"><dl class="lines first">${row('Atendimentos', d.done)}${row('Valor médio por atendimento', d.done ? money(Math.round(d.cents / d.done)) : '–')}${row('Clientes atendidos', d.clients)}${row('Clientes novos', d.fresh)}${row('Faltas', d.missed + (all ? ` (${Math.round(d.missed / all * 100)}%)` : ''))}${row('Cancelados', d.cancelled)}</dl></div>
@@ -510,7 +513,7 @@ const manage = {
       <p class="small muted actions">Quem for bloqueado vê um pedido para falar com a barbearia. Você libera na ficha do cliente.</p></div>`, 'gestor');
   },
   async financeiro() {
-    const [d, team] = await Promise.all([api('GET', '/admin/finance?month=' + monthNow()), api('GET', '/admin/staff?month=' + monthNow())]), wages = team.staff.reduce((n, x) => n + Math.max(0, x.owed.total), 0); fin.month = d.month; cfg.today = d.today; const cats = Object.entries(d.cats).sort((a, b) => b[1] - a[1]), line = (n, v) => h`<div><dt>${n}</dt><dd class="num">${money(v)}</dd></div>`;
+    const n = seq, [d, team] = await Promise.all([api('GET', '/admin/finance?month=' + monthNow()), api('GET', '/admin/staff?month=' + monthNow())]); if (n !== seq) return; const wages = team.staff.reduce((n, x) => n + Math.max(0, x.owed.total), 0); fin.month = d.month; cfg.today = d.today; const cats = Object.entries(d.cats).sort((a, b) => b[1] - a[1]), line = (n, v) => h`<div><dt>${n}</dt><dd class="num">${money(v)}</dd></div>`;
     return shell('gestao', h`<div class="page">${backTo('Gestão')}${headMonth('Resultado')}
       <div class="card earn"><p class="muted">${d.profit < 0 ? 'Prejuízo' : 'Lucro'}${fin.month === cfg.today.slice(0, 7) ? ' até agora' : ''}</p><strong class="total num">${money(Math.abs(d.profit))}</strong><dl>${line('Entrou', d.in)}${line('Saiu', d.out)}</dl></div>
       ${d.goal > 0 && h`<div class="card"><div class="row between"><h3>Meta do mês</h3><strong class="num">${Math.round(d.in / d.goal * 100)}%</strong></div><progress max="${d.goal}" value="${Math.min(d.in, d.goal)}">${Math.round(d.in / d.goal * 100)}%</progress><p class="small muted">${d.in >= d.goal ? 'Meta batida.' : `Faltam ${money(d.goal - d.in)} para ${money(d.goal)}.`}</p></div>`}
@@ -522,22 +525,22 @@ const manage = {
       <p class="small muted actions">A conta usa o dia em que o dinheiro entrou ou saiu.</p></div>`, 'gestor');
   },
   async despesas() {
-    const d = await api('GET', '/admin/expenses?month=' + monthNow()); fin.month = d.month; cfg.today = d.today; manage.bills = d.list; const open = d.list.filter(e => !e.paid_day), paid = d.list.filter(e => e.paid_day), sum = l => l.reduce((n, e) => n + e.cents, 0);
+    const n = seq, d = await api('GET', '/admin/expenses?month=' + monthNow()); if (n !== seq) return; fin.month = d.month; cfg.today = d.today; manage.bills = d.list; const open = d.list.filter(e => !e.paid_day), paid = d.list.filter(e => e.paid_day), sum = l => l.reduce((n, e) => n + e.cents, 0);
     const box = (title, l, none) => h`<section><div class="sec-head"><h2>${title}</h2>${l.length > 0 && h`<strong class="num">${money(sum(l))}</strong>`}</div>${l.length ? h`<div class="menu">${l.map(e => h`<button type="button" class="line-item" data-act="bill" data-id="${e.id}"><span class="grow"><h3>${e.name}</h3><span class="small ${!e.paid_day && e.due < d.today ? 'overdue' : 'muted'}">${e.paid_day ? `Pago em ${shortDay(e.paid_day)}, ${BY[e.method].toLowerCase()}` : (e.due < d.today ? 'Venceu em ' : e.due === d.today ? 'Vence hoje, ' : 'Vence em ') + shortDay(e.due)}${e.repeats ? ', todo mês' : ''}</span></span><strong class="num">${money(e.cents)}</strong></button>`)}</div>` : h`<p class="muted">${none}</p>`}</section>`;
     return shell('gestao', h`<div class="page">${backTo('Gestão')}${headMonth('Despesas')}<div class="actions">${btn('newBill', 'Nova despesa', 'main wide')}</div>${box('A pagar', open, 'Nenhuma conta em aberto.')}${box('Pagas', paid, 'Nenhuma conta paga neste mês.')}</div>`, 'gestor');
   },
   async equipe() {
-    const d = await api('GET', '/admin/staff?month=' + monthNow()); fin.month = d.month; cfg.today = d.today; const total = d.staff.reduce((n, x) => n + Math.max(0, x.owed.total), 0);
+    const n = seq, d = await api('GET', '/admin/staff?month=' + monthNow()); if (n !== seq) return; fin.month = d.month; cfg.today = d.today; const total = d.staff.reduce((n, x) => n + Math.max(0, x.owed.total), 0);
     return shell('gestao', h`<div class="page">${backTo('Gestão')}${headMonth('Funcionários')}<div class="card earn"><p class="muted">Falta pagar</p><strong class="total num">${money(total)}</strong><p class="small muted">Já pago neste mês: ${money(d.staff.reduce((n, x) => n + x.paid, 0))}</p></div>
       <div class="menu hub folks">${d.staff.map(x => h`<a href="#gestao/pessoa/${x.id}">${ava(x.photo ? { ...x, id: x.pro_id } : { name: x.name })}<span class="grow"><h3>${x.name}</h3><span class="small muted">${x.role}</span></span><span class="owe"><strong class="num">${owedText(x.owed.total)}</strong><span class="small muted">${x.owed.total > 0 ? 'a pagar' : x.owed.total < 0 ? 'em vales a descontar' : x.paid ? 'pago' : 'nada a pagar'}</span></span>${CHEV}</a>`)}</div>
       <div class="actions">${btn('newStaff', 'Adicionar funcionário', 'line wide')}</div><p class="small muted actions">Barbeiros entram aqui sozinhos. Adicione quem não corta, como a recepção.</p></div>`, 'gestor');
   },
   async pessoa() {
-    const d = await api('GET', '/admin/staff?month=' + monthNow()), x = d.staff.find(k => k.id === +location.hash.split('/')[2]); fin.month = d.month; cfg.today = d.today; if (!x) return manage.equipe(); manage.person = x;
+    const n = seq, d = await api('GET', '/admin/staff?month=' + monthNow()), x = d.staff.find(k => k.id === +location.hash.split('/')[2]); if (n !== seq) return; fin.month = d.month; cfg.today = d.today; if (!x) return manage.equipe(); manage.person = x;
     const o = x.owed, line = (n, v, less) => h`<div><dt>${n}</dt><dd class="num">${less && v ? '- ' : ''}${money(v)}</dd></div>`, any = o.salary || o.commission || o.bonus || o.discount || o.advance, KIND = { vale: 'Vale', bonus: 'Bônus', desconto: 'Desconto' };
     return shell('gestao', h`<div class="page folder">${backTo('Funcionários')}<div class="guest">${ava(x.photo ? { ...x, id: x.pro_id } : { name: x.name })}<div class="grow"><h1>${x.name}</h1><p class="muted">${x.role}, ${x.salary_cents ? 'salário de ' + money(x.salary_cents) : 'sem salário fixo'}</p></div></div>
       ${headMonth(null)}<div class="card"><dl class="lines first">${x.salary_cents > 0 && line(o.salary ? 'Salário' : 'Salário, já pago', o.salary)}${x.pro_id > 0 && line(h`Comissão <span class="muted small">${o.percent}% de ${plural(o.n, 'atendimento', 'atendimentos')}</span>`, o.commission)}${line('Bônus', o.bonus)}${line('Descontos', o.discount, 1)}${line('Vales', o.advance, 1)}
-        <div><dt>${o.total < 0 ? 'Fica para o próximo acerto' : 'A pagar'}</dt><dd class="num big-n">${owedText(o.total)}</dd></div></dl>${any && o.total >= 0 && fin.month <= cfg.today.slice(0, 7) ? h`<div class="actions">${btn('payStaff', o.total ? 'Pagar ' + money(o.total) : 'Acertar', 'main wide')}</div>` : ''}</div>
+        <div><dt>${o.total < 0 ? 'Fica para o próximo acerto' : 'A pagar'}</dt><dd class="num big-n">${owedText(o.total)}</dd></div></dl>${any && (o.total >= 0 || o.salary || o.commission || o.bonus) && fin.month <= cfg.today.slice(0, 7) ? h`<div class="actions">${btn('payStaff', o.total > 0 ? 'Pagar ' + money(o.total) : 'Acertar', 'main wide')}</div>` : ''}</div>
       <div class="row actions">${btn('entryNew', 'Dar vale', 'line', { k: 'vale' })}${btn('entryNew', 'Bônus', 'line', { k: 'bonus' })}${btn('entryNew', 'Desconto', 'line', { k: 'desconto' })}</div>
       ${x.entries.length > 0 && h`<section><h2>Lançamentos em aberto</h2><div class="menu">${x.entries.map(e => h`<button type="button" class="line-item" data-act="entryDrop" data-id="${e.id}" data-t="${KIND[e.kind]} de ${money(e.cents)}"><span class="grow"><h3>${KIND[e.kind]}</h3><span class="small muted">${shortDay(e.day)}${e.note && ', ' + e.note}</span></span><strong class="num">${money(e.cents)}</strong></button>`)}</div></section>`}
       <section><h2>Pagamentos feitos</h2>${x.pays.length ? h`<p class="small muted">Toque para ver o comprovante.</p><div class="menu">${x.pays.map(p => h`<button type="button" class="line-item" data-act="slipOpen" data-id="${p.id}"><span class="grow"><h3>${monthName(p.month)}</h3><span class="small muted">Pago em ${shortDay(p.day)}, ${BY[p.method].toLowerCase()}</span></span><strong class="num">${money(p.total_cents)}</strong></button>`)}</div>` : h`<p class="muted">Nenhum pagamento registrado.</p>`}</section>
@@ -545,7 +548,7 @@ const manage = {
       <p class="small muted actions">O app só registra. O pagamento você faz por fora.${x.pro_id > 0 ? ' A comissão inclui atendimentos de meses anteriores ainda não acertados.' : ''}</p></div>`, 'gestor');
   },
   async comissao() {
-    const d = await api('GET', `/admin/commission?period=${comm.period}&day=${comm.day || cfg.today}`); comm.day = d.day; cfg.today = d.today; manage.comms = d.pros; const here = d.from <= d.today && d.to >= d.today, dm = x => date(x, { day: 'numeric', month: 'short' }).replace('.', '');
+    const n = seq, d = await api('GET', `/admin/commission?period=${comm.period}&day=${comm.day || cfg.today}`); if (n !== seq) return; comm.day = d.day; cfg.today = d.today; manage.comms = d.pros; const here = d.from <= d.today && d.to >= d.today, dm = x => date(x, { day: 'numeric', month: 'short' }).replace('.', '');
     return shell('gestao', h`<div class="page">${backTo('Gestão')}${headDay('Comissões', `${dm(d.from)} a ${dm(d.to)}`, here, 'commShift')}
       <div class="parts" role="group" aria-label="Período">${[['week', 'Semana'], ['month', 'Mês']].map(([k, n]) => h`<button type="button" data-act="commBy" data-v="${k}" aria-pressed="${String(k === d.period)}">${n}</button>`)}</div>
       ${d.pros.map(p => h`<div class="desk"><div class="guest">${ava(p)}<div class="grow"><h3>${p.name}</h3><p class="small muted">${p.percent ? p.percent + '% dos serviços' : 'Sem porcentagem definida'}</p></div>${btn('percent', p.percent ? 'Mudar' : 'Definir', 'line mini', { id: p.id, name: p.name, v: p.percent })}</div>
@@ -655,7 +658,7 @@ async function openSlip(data, undo) {
   slip = { note: '', ...data, shop: (await api('GET', '/catalog')).shop || {} };
   modal(h`<div class="sheet slip"><h2>Comprovante</h2><canvas id="arte" role="img" aria-label="Comprovante de ${money(slip.total)} para ${slip.name}"></canvas><label>Recado (opcional)<input id="recado" type="text" maxlength="160" placeholder="Ex.: Obrigado pelo mês!"></label>${btn('slipGive', 'Compartilhar em PDF', 'main wide')}${undo ? btn(undo, 'Desfazer pagamento', 'plain danger wide', { id: slip.no, t: money(slip.total) }) : ''}<button type="button" class="btn line wide" data-close>Fechar</button></div>`); drawSlip();
 }
-const staffSlip = (x, p) => openSlip({ no: p.id, name: x.name, role: x.role, period: monthName(p.month).toLowerCase().replace(/ de \d{4}$/, '') + ' de ' + p.month.slice(0, 4), total: p.total_cents, day: p.day, method: p.method, lines: [['Salário', p.salary_cents], ['Comissão', p.commission_cents], ['Bônus', p.bonus_cents], ['Descontos', -p.discount_cents], ['Vales já recebidos', -p.advance_cents]].filter(l => l[1]).map(([n, v]) => [n, (v < 0 ? '- ' : '') + money(Math.abs(v))]) }, 'payDrop');
+const staffSlip = (x, p) => openSlip({ no: p.id, name: x.name, role: x.role, period: monthName(p.month).toLowerCase().replace(/ de \d{4}$/, '') + ' de ' + p.month.slice(0, 4), total: p.total_cents, day: p.day, method: p.method, lines: [['Salário', p.salary_cents], ['Comissão', p.commission_cents], ['Bônus', p.bonus_cents], ['Descontos', -p.discount_cents], ['Vales já recebidos', -p.advance_cents], ['Passa para o próximo acerto', p.total_cents - (p.salary_cents + p.commission_cents + p.bonus_cents - p.discount_cents - p.advance_cents)]].filter(l => l[1]).map(([n, v]) => [n, (v < 0 ? '- ' : '') + money(Math.abs(v))]) }, 'payDrop');
 const commSlip = (p, x) => openSlip({ no: 'C' + x.id, name: p.name, role: 'Comissão', period: shortDay(x.from_day) + ' a ' + shortDay(x.to_day), total: x.amount_cents, day: x.day, method: x.method, lines: [[plural(x.n, 'atendimento', 'atendimentos'), money(x.base_cents)], ['Comissão de ' + x.percent + '%', money(x.amount_cents)]] });
 // Financeiro
 let fin = { month: null };
@@ -670,6 +673,7 @@ const checks = (title, prefix, all, on) => h`<fieldset class="checks"><legend>${
 const shut = (fn, msg) => go(async () => { await fn(); if ($('#dlg').open) $('#dlg').close(); }, msg);
 const howPaid = (title, text, act, id, k = '') => modal(h`<div class="sheet"><h2>${title}</h2><p class="muted">${text}</p><div class="opts">${Object.keys(PAY).map(v => btn(act, PAY[v], '', { id, v, k }))}</div><button type="button" class="btn line wide" data-close>Voltar</button></div>`);
 const go = async (fn, msg) => { await fn(); if (msg) toast(msg); await render(); };
+const MANY = 'Escolha até oito serviços por vez.';
 const acts = {
   back,
   item: e => { const { kind } = e, shop = kind === 'shop', pro = kind === 'pros', block = kind === 'blocks', x = shop ? setup.shop : setup[kind].find(i => i.id === +e.id), name = block ? `${x.pro}, ${shortDay(x.day)}` : x.name || 'Sua barbearia', pic = shop ? x.cover : x.photo, photo = { kind: shop ? 'cover' : 'pro', id: e.id };
@@ -679,7 +683,7 @@ const acts = {
       ${(pro || shop) && pic && btn('unphoto', 'Tirar foto', 'danger', photo)}${pro && x.login && btn('unaccess', 'Tirar acesso ao app', 'danger', { id: e.id, name: x.name })}${!shop && btn('remove', 'Remover ' + (block ? 'bloqueio' : TITLE[kind]), 'danger', { kind, id: e.id, name: block ? 'este bloqueio' : x.name })}</div><button type="button" class="btn line wide" data-close>Fechar</button></div>`); },
   demo: async e => { user = (await api('POST', '/demo-login', { role: e.role })).user; location.hash = TABS[area()][0][0]; await render(); },
   logout: () => go(async () => { await api('POST', '/logout'); user = null; draft = blank(); location.hash = 'entrar'; }),
-  service: e => { const v = +e.v, s = draft.services; draft.services = s.includes(v) ? s.filter(x => x !== v) : [...s, v]; return render(); },
+  service: e => { const v = +e.v, s = draft.services; if (!s.includes(v) && s.length >= 8) throw new Error(MANY); draft.services = s.includes(v) ? s.filter(x => x !== v) : [...s, v]; return render(); },
   prices: async e => { const d = await api('GET', '/admin/setup'), p = d.pros.find(x => x.id === +e.id); formModal('Preços de ' + p.name, 'prices', [h`<p class="small muted">Vale para os próximos agendamentos. Quem já marcou mantém o preço.</p>`, d.services.filter(s => s.pros.includes(p.id)).map(s => reais('s' + s.id, `${s.name} (padrão ${money(s.price_cents)})`, priceOf(s, p.id)))], h`data-id="${p.id}"`); },
   stepBack: async () => { if (draft.step === 1) { location.hash = 'inicio'; return; } draft.step--; await render(); scrollTo(0, 0); },
   step: async e => { draft.step = +e.v; await render(); scrollTo(0, 0); },
@@ -692,8 +696,8 @@ const acts = {
   photo: e => { if ($('#dlg').open) $('#dlg').close(); const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.onchange = () => i.files[0] && sendPhoto(i.files[0], e).catch(x => toast(x.message)); i.click(); },
   unphoto: e => go(async () => { if ($('#dlg').open) $('#dlg').close(); await api('DELETE', e.kind === 'me' ? '/me/photo' : `/admin/photo/${e.kind}/${e.id}`); if (e.kind === 'me') await reloadMe(); }, 'Foto removida.'),
   others: async () => { if (await ask('Sair dos outros aparelhos?', 'Será preciso entrar de novo neles.', 'Sair dos outros')) await go(() => api('POST', '/me/logout-others'), 'Pronto. Só este aparelho continua conectado.'); },
-  more: e => { draft.services = [...draft.services, +e.v]; return render(); },
-  less: e => { const s = [...draft.services]; s.splice(s.lastIndexOf(+e.v), 1); draft.services = s; return render(); },
+  more: e => { if (draft.services.length >= 8) return; draft.services = [...draft.services, +e.v]; return render(); },
+  less: e => { const s = [...draft.services], i = s.lastIndexOf(+e.v); if (i < 0) return; s.splice(i, 1); draft.services = s; return render(); },
   shop: () => formModal('Barbearia', 'shop', [field('name', 'Nome', val('name', setup.shop)), field('address', 'Endereço', val('address', setup.shop)), field('phone', 'Telefone', val('phone', setup.shop, { type: 'tel' })), h`<label>Sobre (opcional)<textarea name="about" rows="3" maxlength="600">${setup.shop.about}</textarea></label>`, field('whatsapp', 'WhatsApp com DDD (opcional)', val('whatsapp', setup.shop, { type: 'tel', required: null })), field('instagram', 'Perfil do Instagram (opcional)', val('instagram', setup.shop, { required: null })), checks('No local', 'a_', AMEN, setup.shop.amenities), checks('Como pagar', 'p_', PAY, setup.shop.payments)]),
   pro: e => { draft.pro = +e.v; return render(); }, day: e => { draft.day = e.v; return render(); }, slot: async e => { draft.start = +e.v; await render(); apartNotice(); },
   together: async e => { draft.start = +e.v; draft.part = draft.start < 720 ? 'Manhã' : draft.start < 1080 ? 'Tarde' : 'Noite'; await render(); toast('Pronto: ' + grid.plans[draft.start].map(p => hm(p.start)).join(' e ') + ', um logo depois do outro.'); },
@@ -709,7 +713,7 @@ const acts = {
   async again(e) { const c = await api('GET', '/catalog'), n = e.names.split('|'); draft.services = c.services.flatMap(s => n.filter(x => x === s.name).map(() => s.id)); draft.step = 2; location.hash = 'agendar'; },
   confirm: async e => { await api('POST', `/appointments/${e.id}/confirm`); if ($('#dlg').open) $('#dlg').close(); hush(); toast('Presença confirmada. Até lá!'); await refreshSoon(); await render(); },
   remindAt: e => { const v = +e.v, l = draft.remind ?? user.reminders; draft.remind = l.includes(v) ? l.filter(x => x !== v) : [...l, v]; return render(); },
-  remindEdit: async e => { const a = (await refreshSoon()).find(x => x.id === +e.id); if (a) formModal('Avisos deste horário', 'apptReminders', h`<input type="hidden" name="id" value="${a.id}">${remindBoxes(a.reminders)}`); },
+  remindEdit: async e => { const a = (await refreshSoon()).find(x => x.id === +e.id); if (!a) return toast('Este horário já começou.'); formModal('Avisos deste horário', 'apptReminders', h`<input type="hidden" name="id" value="${a.id}">${remindBoxes(a.reminders)}`); },
   confirmFor: e => go(() => api('POST', '/admin/confirm/' + e.id), 'Presença confirmada.'),
   hush: () => hush(), see: () => { hush(); location.hash = 'horarios'; },
   allow: async () => { const p = await Notification.requestPermission(); toast(p === 'granted' ? 'Notificações ligadas.' : 'Notificações não autorizadas.'); await render(); },
@@ -717,12 +721,12 @@ const acts = {
   cancel: async e => { if (await ask('Cancelar este horário?', 'Ele volta a ficar livre para outros clientes.', 'Cancelar horário', true)) await go(() => api('POST', `/appointments/${e.id}/cancel`), 'Horário cancelado.'); },
   redeem: async e => { if (await ask(e.name, `Trocar ${e.cost} pontos por este prêmio? Você retira no balcão.`, 'Trocar')) await go(() => api('POST', `/rewards/${e.id}/redeem`), 'Troca feita. Retire no balcão.'); },
   plan: async e => { if (await ask(e.name, `O pagamento de ${money(+e.price)} é feito na barbearia. O plano começa a valer quando ela confirmar.`, 'Pedir')) await go(() => api('POST', `/plans/${e.id}/request`), 'Plano pedido.'); },
-  earnBy: e => { earn.period = e.v; return render(); }, earnNow: () => { earn.day = null; return render(); },
+  earnBy: e => { earn.period = e.v; return render(); }, earnNow: () => { earn.day = cfg.today; return render(); },
   earnShift: e => { const n = +e.v, d = earn.day; earn.day = earn.period === 'month' ? n < 0 ? plus(d.slice(0, 8) + '01', -1) : plus(d.slice(0, 8) + '01', 32) : plus(d, n * (earn.period === 'week' ? 7 : 1)); return render(); },
   earnOpen: e => { earn = { period: earn.period === 'month' ? 'week' : 'day', day: e.v }; scrollTo(0, 0); return render(); },
   earnLate: e => { agendaDay = e.v; location.hash = 'agenda'; },
   toDay: e => { agendaDay = e.v; return render(); },
-  today: () => { agendaDay = null; return render(); },
+  today: () => { agendaDay = cfg.today; return render(); },
   shift: e => { agendaDay = plus(agendaDay, +e.v); return render(); },
   async appt(e) {
     if (e.to === 'complete') return howPaid('Como o cliente pagou?', 'O atendimento é concluído agora, com os pontos e o uso do plano. Se um plano cobre tudo, toque em qualquer opção: o valor fica zerado.', 'finish', e.id);
@@ -736,7 +740,7 @@ const acts = {
   setMethod: e => shut(() => api('PUT', `/admin/method/${e.k}/${e.id}`, { method: e.v }), 'Forma de pagamento trocada.'),
   newFor: e => { nb = freshBook(); location.hash = 'novo/' + e.id; },
   nbWho: e => { nb.client = +e.v || null; return render(); }, nbNew: e => { nb.fresh = !!e.v; return render(); },
-  nbService: e => { const v = +e.v; nb.services = nb.services.includes(v) ? nb.services.filter(x => x !== v) : [...nb.services, v]; return render(); },
+  nbService: e => { const v = +e.v; if (!nb.services.includes(v) && nb.services.length >= 8) throw new Error(MANY); nb.services = nb.services.includes(v) ? nb.services.filter(x => x !== v) : [...nb.services, v]; return render(); },
   nbPro: e => { nb.pro = +e.v; return render(); }, nbDay: e => { nb.day = e.v; return render(); }, nbStart: e => { nb.start = +e.v; nb.t = ''; return render(); },
   async nbSave() {
     if (!nb.client && !nb.fresh) throw new Error('Escolha o cliente.'); if (!nb.client && nb.name.trim().length < 2) throw new Error('Preencha o nome do cliente.'); const start = nb.t ? mins(nb.t) : nb.start; if (start === null) throw new Error('Escolha a hora.');
@@ -746,7 +750,7 @@ const acts = {
   async mvSave() { if (mv.start === null) throw new Error('Escolha a nova hora.'); await api('POST', '/admin/move/' + mv.id, { pro: mv.pro, day: mv.day, start: mv.start }); agendaDay = mv.day; toast(`Mudou para ${longDay(mv.day).toLowerCase()}, às ${hm(mv.start)}.`); mv = { id: 0 }; location.replace('#agenda'); },
   peopleBy: e => { people.f = e.v; return render(); },
   editClient: e => formModal('Editar cliente', 'client', [field('name', 'Nome', { value: e.name, maxlength: 80 }), field('phone', 'Celular com DDD (opcional)', { type: 'tel', value: e.phone, required: null })], h`data-id="${e.id}"`),
-  cashShift: e => { cashDay = +e.v ? plus(cashDay, +e.v) : null; return render(); },
+  cashShift: e => { cashDay = +e.v ? plus(cashDay, +e.v) : cfg.today; return render(); },
   sell: () => formModal('Vender produto', 'sell', [h`<label>Produto<select name="product">${manage.cash.products.map(p => h`<option value="${p.id}">${p.name}, ${money(p.price_cents)}</option>`)}</select></label>`, field('qty', 'Quantidade', { type: 'number', min: 1, max: 99, value: 1 }), h`<label>Como pagou<select name="method">${Object.keys(PAY).map(k => h`<option value="${k}">${PAY[k]}</option>`)}</select></label>`]),
   closeDay: () => { const d = manage.cash, x = d.closing; formModal('Fechar o caixa', 'closeDay', [h`<p class="small muted">Entraram ${money(d.by.dinheiro)} em dinheiro neste dia${d.outCash ? ' e saíram ' + money(d.outCash) : ''}. Conte o que está na gaveta, com o troco.</p>`, field('start', 'Troco no começo do dia, em reais', { type: 'number', min: 0, step: '0.01', value: x ? x.start_cents / 100 : 0 }), field('counted', 'Dinheiro contado agora, em reais', { type: 'number', min: 0, step: '0.01' }), field('note', 'Observação (opcional)', { required: null, maxlength: 200, value: x?.note || '' })]); },
   entry: async e => { if (e.k !== 'sale') return howPaid('Trocar forma de pagamento', 'O valor não muda.', 'setMethod', e.id, e.k); const s = manage.cash.sales.find(x => x.id === +e.id); if (await ask('Desfazer a venda?', `${s.qty} ${s.what}, ${money(s.cents)}, sai do caixa.`, 'Desfazer venda', true)) await go(() => api('DELETE', '/admin/sales/' + e.id), 'Venda desfeita.'); },
@@ -757,7 +761,7 @@ const acts = {
     ${btn('stockIn', 'Chegou mais', 'main wide', { id: p.id })}<div class="opts">${p.stock > 0 && btn('stockDo', 'Usei ou perdi', '', { id: p.id, k: 'perda' })}${btn('stockDo', 'Corrigir quantidade', '', { id: p.id, k: 'contagem' })}${btn('stockSet', 'Editar produto', '', { id: p.id })}</div><button type="button" class="btn line wide" data-close>Voltar</button></div>`); },
   stockDo: e => formModal(e.k === 'perda' ? 'Usei ou perdi' : 'Corrigir quantidade', 'stock', [field('qty', e.k === 'perda' ? 'Quantas unidades saíram' : 'Quantas unidades há agora', { type: 'number', min: e.k === 'perda' ? 1 : 0 }), field('note', 'Motivo (opcional)', { required: null, maxlength: 120 })], h`data-id="${e.id}" data-k="${e.k}"`),
   stockSet: e => { const p = manage.stock.find(x => x.id === +e.id); formModal('Editar produto', 'stockSet', [field('name', 'Nome', { maxlength: 80, value: p.name }), reais('price', 'Você vende por, em reais', p.price_cents), reais('cost', 'Você paga por unidade, em reais', p.cost_cents), field('min', 'Avisar para comprar quando restarem', { type: 'number', min: 0, value: p.min_stock })], h`data-id="${p.id}"`); },
-  promo: e => { const p = manage.promo.promos.find(x => x.id === +e.id); formModal(p ? 'Editar promoção' : 'Nova promoção', 'promo', [field('title', 'Título', { maxlength: 60, value: p?.title || '', placeholder: 'Terça do corte' }), field('detail', 'Descrição (opcional)', { required: null, maxlength: 160, value: p?.detail || '' }), field('percent', 'Desconto em % (zero para só avisar)', { type: 'number', min: 0, max: 90, value: p?.percent ?? 10 }), h`<label>Vale para<select name="service"><option value="0">Todos os serviços</option>${manage.promo.services.map(x => h`<option value="${x.id}" ${new Raw(p?.service_id === x.id ? 'selected' : '')}>${x.name}</option>`)}</select></label>`, field('from', 'Começa em', { type: 'date', value: p?.from_day || cfg.today }), field('to', 'Termina em', { type: 'date', value: p?.to_day || plus(cfg.today, 7) })], h`data-id="${p?.id || ''}"`); },
+  promo: e => { const p = manage.promo.promos.find(x => x.id === +e.id); formModal(p ? 'Editar promoção' : 'Nova promoção', 'promo', [field('title', 'Título', { maxlength: 60, value: p?.title || '', placeholder: 'Terça do corte' }), field('detail', 'Descrição (opcional)', { required: null, maxlength: 160, value: p?.detail || '' }), field('percent', 'Desconto em % (zero para só avisar)', { type: 'number', min: 0, max: 90, value: p?.percent ?? 10 }), h`<label>Vale para<select name="service"><option value="0">Todos os serviços</option>${p?.service_id > 0 && !manage.promo.services.some(x => x.id === p.service_id) && h`<option value="${p.service_id}" selected>Serviço removido</option>`}${manage.promo.services.map(x => h`<option value="${x.id}" ${new Raw(p?.service_id === x.id ? 'selected' : '')}>${x.name}</option>`)}</select></label>`, field('from', 'Começa em', { type: 'date', value: p?.from_day || cfg.today }), field('to', 'Termina em', { type: 'date', value: p?.to_day || plus(cfg.today, 7) })], h`data-id="${p?.id || ''}"`); },
   promoEnd: async e => { if (await ask('Apagar a promoção?', 'Ela some do app do cliente agora. Quem já marcou mantém o preço.', 'Apagar', true)) await go(() => api('DELETE', '/admin/promos/' + e.id), 'Promoção apagada.'); },
   art: e => showArt(manage.promo.promos.find(x => x.id === +e.id), '#gestao/promocoes'), artGive: () => giveFile(art.file),
   artSet: e => { art[e.k] = e.v; for (const b of document.querySelectorAll(`[data-act=artSet][data-k=${e.k}]`)) b.setAttribute('aria-pressed', String(b.dataset.v === e.v)); localStorage.setItem('arte', JSON.stringify({ model: art.model, tone: art.tone, size: art.size })); drawArt(); },
@@ -771,7 +775,7 @@ const acts = {
     const csv = '\ufeff' + [['Data', 'Tipo', 'Descrição', 'Cliente', 'Forma de pagamento', 'Entrada', 'Saída'], ...d.rows.map(r => [r.day.split('-').reverse().join('/'), r.kind, r.what, r.who, BY[r.method], num(r.cents), num(r.out)])].map(r => r.map(cell).join(';')).join('\r\n'); manage.csv = new File([csv], `caixa-${m}.csv`, { type: 'text/csv' });
     modal(h`<div class="sheet"><h2>Planilha de ${monthName(m).toLowerCase()}</h2><p class="muted">${plural(d.rows.length, 'lançamento', 'lançamentos')}, com entradas e saídas. Abre no Excel e no Google Planilhas. Traz nomes de clientes, então envie só a quem precisa.</p>${btn('sheetGive', 'Salvar ou compartilhar', 'main wide')}<button type="button" class="btn line wide" data-close>Voltar</button></div>`); },
   sheetGive: () => giveFile(manage.csv),
-  finShift: e => { const n = +e.v; fin.month = !n ? null : n < 0 ? plus(fin.month + '-01', -1).slice(0, 7) : plus(fin.month + '-01', 32).slice(0, 7); return render(); },
+  finShift: e => { const n = +e.v; fin.month = !n ? cfg.today.slice(0, 7) : n < 0 ? plus(fin.month + '-01', -1).slice(0, 7) : plus(fin.month + '-01', 32).slice(0, 7); return render(); },
   finOpen: e => { fin.month = e.v; scrollTo(0, 0); return render(); },
   newBill: () => formModal('Nova despesa', 'bill', [...billFields(), pickPay('Ainda não paguei'), h`<label class="check"><input type="checkbox" name="repeat">Repetir todo mês</label>`]),
   bill: e => { const b = manage.bills.find(x => x.id === +e.id); modal(h`<div class="sheet"><h2>${b.name}</h2><p class="muted">${CATS[b.category]}, ${money(b.cents)}</p><div class="opts">${b.paid_day ? btn('billDo', 'Marcar como não paga', '', { id: b.id, to: 'unpay' }) : btn('billPay', 'Marcar como paga', '', { id: b.id })}${btn('billEdit', 'Editar', '', { id: b.id })}${b.repeats ? btn('billDo', 'Parar de repetir', '', { id: b.id, to: 'stop' }) : ''}${btn('billDo', 'Apagar', 'danger', { id: b.id, to: 'remove' })}</div><button type="button" class="btn line wide" data-close>Voltar</button></div>`); },
@@ -784,13 +788,13 @@ const acts = {
   dropStaff: async () => { const x = manage.person; if (await ask('Remover da equipe?', `${x.name} sai da lista. Os pagamentos já feitos continuam no resultado.`, 'Remover', true)) { await api('DELETE', '/admin/staff/' + x.id); toast('Funcionário removido.'); back(); } },
   entryNew: e => formModal({ vale: 'Dar vale', bonus: 'Lançar bônus', desconto: 'Lançar desconto' }[e.k], 'entry', [reais('value', 'Valor em reais'), e.k === 'vale' ? pickPay() : '', field('note', 'Observação (opcional)', { required: null, maxlength: 120 }), h`<p class="small muted">${{ vale: 'Sai do caixa hoje e é descontado no próximo pagamento.', bonus: 'Soma no próximo pagamento.', desconto: 'É tirado do próximo pagamento.' }[e.k]}</p>`], h`data-k="${e.k}"`),
   entryDrop: async e => { if (await ask('Apagar lançamento?', e.t + ' sai da conta.', 'Apagar', true)) await go(() => api('DELETE', '/admin/entries/' + e.id), 'Lançamento apagado.'); },
-  payStaff: () => { const x = manage.person; howPaid('Como você pagou?', `${money(x.owed.total)} para ${x.name}. O app só anota, não envia dinheiro.`, 'staffPaid', x.id); },
+  payStaff: () => { const x = manage.person; howPaid(x.owed.total > 0 ? 'Como você pagou?' : 'Fechar este acerto?', x.owed.total > 0 ? `${money(x.owed.total)} para ${x.name}. O app só anota, não envia dinheiro.` : x.owed.total < 0 ? `Nada a pagar agora. ${money(-x.owed.total)} passam para o próximo acerto de ${x.name}.` : `Nada a pagar agora para ${x.name}.`, 'staffPaid', x.id); },
   staffPaid: async e => { let r; await shut(async () => { r = await api('POST', `/admin/staff/${e.id}/pay`, { month: fin.month, amount: manage.person.owed.total, method: e.v }); }, 'Pagamento registrado.'); const p = manage.person.pays.find(k => k.id === r.id); if (p) await staffSlip(manage.person, p); },
   slipOpen: e => staffSlip(manage.person, manage.person.pays.find(k => k.id === +e.id)), slipGive: () => giveFile(slip.file),
   commOpen: e => { const p = manage.comms.find(k => k.id === +e.pro); return commSlip(p, p.paid.find(k => k.id === +e.id)); },
   payDrop: async e => { if (await ask('Desfazer o pagamento?', e.t + ' volta para a conta a pagar, com os vales e a comissão.', 'Desfazer', true)) await go(() => api('DELETE', '/admin/wages/' + e.id), 'Pagamento desfeito.'); },
   commBy: e => { comm.period = e.v; return render(); },
-  commShift: e => { const n = +e.v, d = comm.day; comm.day = !n ? null : comm.period === 'month' ? n < 0 ? plus(d.slice(0, 8) + '01', -1) : plus(d.slice(0, 8) + '01', 32) : plus(d, n * 7); return render(); },
+  commShift: e => { const n = +e.v, d = comm.day; comm.day = !n ? cfg.today : comm.period === 'month' ? n < 0 ? plus(d.slice(0, 8) + '01', -1) : plus(d.slice(0, 8) + '01', 32) : plus(d, n * 7); return render(); },
   percent: e => formModal('Comissão de ' + e.name, 'percent', [field('percent', 'Porcentagem sobre os serviços', { type: 'number', min: 0, max: 100, value: e.v }), h`<p class="small muted">Vale para tudo que ainda não foi acertado. O que já foi pago não muda.</p>`], h`data-id="${e.id}"`),
   payPro: e => { manage.comm = e; howPaid('Como você pagou?', `${money(+e.v)} para ${e.name}. O app só anota, não envia dinheiro.`, 'commPaid', e.id); },
   commPaid: async e => { const c = manage.comm; let r; await shut(async () => { r = await api('POST', `/admin/commission/${c.id}/pay`, { from: c.from, to: c.to, amount: +c.v, method: e.v }); }, 'Pagamento registrado.'); const p = manage.comms.find(k => k.id === +c.id), x = p?.paid.find(k => k.id === r.id); if (x) await commSlip(p, x); },
@@ -802,11 +806,11 @@ const acts = {
   access: e => { const x = setup.pros.find(p => p.id === +e.id); formModal('Acesso de ' + x.name, 'access', h`<p class="small muted">Com este e-mail e senha, ${x.name} entra no app e vê só a própria agenda, os próprios horários e as fichas dos clientes. Não vê Ganhos nem Ajustes.</p>${field('email', 'E-mail de acesso', { type: 'email', autocomplete: 'off', value: x.login || '' })}${field('password', x.login ? 'Senha nova' : 'Senha, com 8 caracteres ou mais', { type: 'password', minlength: 8, autocomplete: 'new-password' })}`, h`data-id="${x.id}"`); },
   unaccess: async e => { if (await ask('Tirar o acesso?', e.name + ' sai do app em todos os aparelhos. A agenda e os horários continuam.', 'Tirar acesso', true)) await go(() => api('DELETE', `/admin/pros/${e.id}/access`), 'Acesso retirado.'); },
   schedDay: e => { sched.w = +e.v; return render(); },
-  schedOn: () => saveSched(l => { const like = l.find(r => r.weekday > 0 && r.weekday < 6) || l[0]; return [...l, like ? { ...like, weekday: sched.w } : { weekday: sched.w, start_min: 540, end_min: 1140, break_start: null, break_end: null, step: 30, times: null }]; }, 'Dia aberto.'),
-  schedOff: async () => { if (await ask(`Não atender: ${dayName(sched.w)}?`, 'O dia some da lista para os clientes. Quem já está marcado continua marcado.', 'Não atender', true)) await saveSched(l => l.filter(r => r.weekday !== sched.w), 'Dia fechado.'); },
+  schedOn: () => { const w = sched.w; return saveSched(l => { if (l.some(r => r.weekday === w)) return l; const like = l.find(r => r.weekday > 0 && r.weekday < 6) || l[0]; return [...l, like ? { ...like, weekday: w } : { weekday: w, start_min: 540, end_min: 1140, break_start: null, break_end: null, step: 30, times: null }]; }, 'Dia aberto.'); },
+  schedOff: async () => { if (await ask(`Não atender: ${dayName(sched.w)}?`, 'O dia some da lista para os clientes. Quem já está marcado continua marcado.', 'Não atender', true)) { const w = sched.w; await saveSched(l => l.filter(r => r.weekday !== w), 'Dia fechado.'); } },
   schedTime: e => saveRow(r => { const t = +e.v, on = r.times ?? listOf(r); return { ...r, times: on.includes(t) ? on.filter(x => x !== t) : [...on, t] }; }),
   schedReset: () => saveRow(r => ({ ...r, times: null }), 'Lista de volta ao intervalo.'),
-  schedCopy: async () => { if (await ask('Repetir nos outros dias?', `Os outros dias em que há atendimento ficam iguais a ${dayName(sched.w)}.`, 'Repetir')) await saveSched(l => { const m = l.find(r => r.weekday === sched.w); return l.map(r => ({ ...m, weekday: r.weekday })); }, 'Dias iguais.'); },
+  schedCopy: async () => { if (await ask('Repetir nos outros dias?', `Os outros dias em que há atendimento ficam iguais a ${dayName(sched.w)}.`, 'Repetir')) { const w = sched.w; await saveSched(l => { const m = l.find(r => r.weekday === w); return l.map(r => ({ ...m, weekday: r.weekday })); }, 'Dias iguais.'); } },
   block: e => formModal('Nova folga ou bloqueio', 'block', h`${e.id ? h`<input type="hidden" name="pro" value="${e.id}">` : h`<label>Profissional<select name="pro">${setup.pros.map(p => h`<option value="${p.id}">${p.name}</option>`)}</select></label>`}${field('day', 'Dia', { type: 'date', min: cfg.today, value: cfg.today })}<div class="two">${field('start', 'Início', { type: 'time' })}${field('end', 'Fim', { type: 'time' })}</div>${field('reason', 'Motivo (opcional)', { required: null })}`),
 };
 const submits = {
@@ -840,7 +844,7 @@ const submits = {
   async access(f, d) { await api('POST', `/admin/pros/${d.id}/access`, f); $('#dlg').close(); await go(() => {}, 'Acesso pronto. Passe o e-mail e a senha ao barbeiro.'); },
   schedBase: f => { if (!f.bs !== !f.be) throw new Error('Preencha o início e o fim da pausa, ou deixe os dois em branco.'); const n = { start_min: mins(f.s), end_min: mins(f.e), break_start: f.bs ? mins(f.bs) : null, break_end: f.be ? mins(f.be) : null, step: +f.step };
     return saveRow(r => { let times = null; if (r.times && r.step === n.step) { const old = listOf(r), off = old.filter(t => !r.times.includes(t)), extra = r.times.filter(t => !old.includes(t)); times = [...listOf(n).filter(t => !off.includes(t)), ...extra.filter(t => t >= n.start_min && t < n.end_min)]; } return { ...r, ...n, times }; }, 'Expediente salvo.'); },
-  schedAdd: f => { const t = mins(f.t), r = sched.d.hours.find(x => x.weekday === sched.w); if (t < r.start_min || t >= r.end_min) throw new Error('Escolha uma hora entre a entrada e a saída.'); return saveRow(r => ({ ...r, times: [...new Set([...(r.times ?? listOf(r)), t])] }), 'Horário acrescentado.'); },
+  schedAdd: f => { const t = mins(f.t), r = sched.d.hours.find(x => x.weekday === sched.w); if (t < r.start_min || t >= r.end_min) throw new Error('Escolha uma hora entre a entrada e a saída.'); if (r.break_start !== null && t >= r.break_start && t < r.break_end) throw new Error('Esta hora cai na pausa. Mude a pausa antes.'); return saveRow(r => ({ ...r, times: [...new Set([...(r.times ?? listOf(r)), t])] }), 'Horário acrescentado.'); },
   async shop(f) { const on = p => Object.keys(f).filter(k => k.startsWith(p)).map(k => k.slice(2)); const { name, address, phone, about, whatsapp, instagram } = f;
     await api('PUT', '/admin/shop', { name, address, phone, about, whatsapp, instagram, amenities: on('a_'), payments: on('p_') }); $('#dlg').close(); await go(() => {}, 'Dados da barbearia salvos.'); },
   async block(f) { await api('POST', '/admin/blocks', { pro: +f.pro, day: f.day, start: mins(f.start), end: mins(f.end), reason: f.reason }); $('#dlg').close(); await go(() => {}, 'Bloqueio salvo.'); },
@@ -879,7 +883,7 @@ addEventListener('resize', () => { spot = null; glide(); });
 let seq = 0, shown;
 async function render() {
   const n = ++seq, want = location.hash.slice(1).split('/')[0], tabs = user ? [...TABS[area()].map(t => t[0]), ...(user.role === 'client' ? ['casa', 'horario'] : user.pro_id ? ['cliente', 'novo', 'mudar'] : ['cliente', 'expediente', 'novo', 'mudar'])] : ['entrar', 'cadastro'], tab = tabs.includes(want) ? want : tabs[0], key = ['conta', 'horario', 'cliente', 'expediente', 'gestao', 'novo', 'mudar'].includes(tab) && sub() ? tab + '/' + sub() : tab;
-  let out; try { out = await views[tab](); } catch (e) { if (!user && tab !== 'entrar') return; out = h`<div class="shell bare"><main><h1>Não foi possível abrir</h1><p class="lead">${e.message}</p><div class="actions">${btn('retry', 'Tentar de novo', 'main')}</div></main></div>`; }
+  let out; try { out = await views[tab](); } catch (e) { if (!user && tab !== 'entrar') return; const body = h`<h1>Não foi possível abrir</h1><p class="lead">${e.message}</p><div class="actions">${btn('retry', 'Tentar de novo', 'main')}</div>`; out = user ? shell(tab, body, 'erro') : h`<div class="shell bare"><main>${body}</main></div>`; }
   if (n !== seq) return;
   const scroll = $('#days')?.scrollLeft, ae = document.activeElement?.dataset, same = shown === key, wasPage = !!shown?.includes('/'), page = key !== tab;
   if (page && !same && !wasPage) { fromList = tab === 'conta' ? shown === 'conta' : ['inicio', 'horarios', 'agenda', 'ajustes', 'gestao'].includes(shown); origin = fromList ? shown : { conta: 'conta', horario: 'horarios', cliente: 'agenda', expediente: 'ajustes', gestao: 'gestao', novo: 'agenda', mudar: 'agenda' }[tab]; listY = fromList ? scrollY : 0; }
@@ -889,19 +893,21 @@ async function render() {
   shown = key; glide();
 }
 let tapped;
+const busy = new Set(), ONCE = new Set(['book', 'nbSave', 'mvSave', 'finish', 'activate', 'setMethod', 'billPaid', 'staffPaid', 'commPaid', 'deliver']);
 acts.retry = () => render();
 document.addEventListener('click', async ev => {
   if (ev.target.closest('[data-close]')) return $('#dlg').close();
   const b = ev.target.closest('[data-act]'); if (!b || b.disabled) return;
   tapped = { act: b.dataset.act, v: b.dataset.v, id: b.dataset.id, t: Date.now() };
-  try { await acts[b.dataset.act](b.dataset); } catch (e) { toast(e.message); }
+  const act = b.dataset.act, key = act + ':' + (b.dataset.id || ''), once = ONCE.has(act); if (once && busy.has(key)) return; if (once) busy.add(key);
+  try { await acts[act](b.dataset); } catch (e) { toast(e.message); } finally { if (once) busy.delete(key); }
 });
 document.addEventListener('submit', async ev => {
   ev.preventDefault(); const f = ev.target, b = $('button:not([type=button])', f), err = $('.err', f); err.textContent = ''; b.disabled = true;
   try { await submits[f.dataset.form](Object.fromEntries(new FormData(f)), f.dataset); if (['me', 'note', 'fav', 'reminders', 'email', 'password'].includes(f.dataset.form) && sub()) back(); } catch (e) { err.textContent = e.message; } finally { b.disabled = false; }
 });
 addEventListener('hashchange', render);
-document.addEventListener('visibilitychange', async () => { if (!document.hidden && cfg) try { cfg = await api('GET', '/config'); } catch {} });
+document.addEventListener('visibilitychange', async () => { if (!document.hidden && cfg) try { const old = cfg.today; cfg = await api('GET', '/config'); if (cfg.today === old) return; if (agendaDay === old) agendaDay = cfg.today; if (cashDay === old) cashDay = cfg.today; if (earn.day === old) earn.day = cfg.today; if (comm.day === old) comm.day = cfg.today; if (fin.month === old.slice(0, 7)) fin.month = cfg.today.slice(0, 7); if (user && !$('#dlg').open && !$('#app form') && !document.activeElement?.matches('input,select,textarea')) await render(); } catch {} });
 function watchChanges() {
   let version; const es = new EventSource('/api/live');
   es.addEventListener('code', e => { if (version && version !== e.data) location.reload(); version = e.data; });
@@ -909,7 +915,8 @@ function watchChanges() {
   es.addEventListener('data', () => { sync(); if (user && !$('#dlg').open && !sub() && !document.activeElement?.matches('input,select,textarea')) render(); });
 }
 // Lembretes: cada marca avisa uma vez por agendamento, em cada aparelho.
-const markPast = a => localStorage.setItem('aviso:' + a.id, a.reminders.filter(s => minsTo(a.at) <= s).sort((x, y) => x - y)[0] ?? 9999);
+const noted = a => `aviso:${a.id}:${a.day}:${a.start_min}`;
+const markPast = a => localStorage.setItem(noted(a), a.reminders.filter(s => minsTo(a.at) <= s).sort((x, y) => x - y)[0] ?? 9999);
 // Grupo que não cabe em sequência: o cliente é avisado ao escolher a hora e ao confirmar.
 let grid = { slots: [], plans: {} };
 const gap = l => !!l?.some((p, k) => k && p.start !== l[k - 1].end), inWords = l => l.length > 1 ? l.slice(0, -1).join(', ') + ' e ' + l.at(-1) : l[0];
@@ -931,7 +938,7 @@ function remind() {
   for (const el of document.querySelectorAll('[data-until]')) el.textContent = left(minsTo(+el.dataset.until));
   if (user?.role !== 'client') return hush();
   for (const a of [...soon].sort((x, y) => x.at - y.at)) {
-    const m = minsTo(a.at), step = STEPS.find(s => m <= s && a.reminders.includes(s)), key = 'aviso:' + a.id;
+    const m = minsTo(a.at), step = STEPS.find(s => m <= s && a.reminders.includes(s)), key = noted(a);
     if (m <= 0 || !step || step >= +(localStorage.getItem(key) ?? 9999)) continue;
     localStorage.setItem(key, step); hush();
     const title = a.confirmed ? `${left(m)} para o seu horário` : 'Confirme sua presença', text = `${a.confirmed ? 'Presença confirmada' : left(m) + ' para o seu horário'}. ${names(a)} com ${a.pro}, ${longDay(a.day).toLowerCase()} às ${hm(a.start_min)}.`;
