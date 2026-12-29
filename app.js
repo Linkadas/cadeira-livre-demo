@@ -550,7 +550,8 @@ function campFresh() { for (const a of document.querySelectorAll('[data-camp]'))
 const ART = {
   model: { linhas: 'Linhas', faixa: 'Faixa', cartaz: 'Cartaz', foto: 'Foto inteira', meia: 'Meia foto' }, size: { post: 'Post', story: 'Story e Status' },
   tone: { grafite: ['Grafite', '#171a19', '#efece3', '#a9b7a0'], marfim: ['Marfim', '#efece3', '#171a19', '#7c8a78'], garrafa: ['Verde', '#12352c', '#f1ece0', '#d9a86c'], vinho: ['Vinho', '#4a1520', '#f6e9df', '#e0a58b'], azul: ['Azul', '#16294a', '#eef0ea', '#e8b66b'] } };
-const CHAIR = ['M42 106h44', 'M64 106V74', 'M108 92l-14 4-9-22H50L40 34', 'M47 56h26q5 0 5 5v13', 'M38 24l-3-11'];
+// Logo da barbearia, pintado na cor de cada arte.
+const MARK = new Image(); MARK.onload = () => { if (location.hash === '#gestao/arte') drawArt(); }; MARK.src = './rn-marca.png';
 let art = null;
 function showArt(p, from) {
   let last = {}; try { last = JSON.parse(localStorage.getItem('arte')) || {}; } catch {}
@@ -566,28 +567,28 @@ function drawArt() {
   const write = (f, x, y, color) => { g.font = f.font; g.fillStyle = color; for (const l of f.out) { g.fillText(l, x, y + f.z * .82, f.w); y += f.step; } return y; };
   const small = (t, x, y, w, color, weight = 400, z = 36) => { g.font = `${weight} ${z}px ${sans}`; g.fillStyle = color; g.fillText(t, x, y, w); };
   const rule = (y, x, w, color) => { g.fillStyle = color; g.fillRect(x, y, w, 3); };
-  const chair = (x, y, z, color, alpha = 1) => { g.save(); g.globalAlpha = alpha; g.translate(x, y); g.scale(z / 120, z / 120); g.strokeStyle = color; g.lineWidth = 3; for (const d of CHAIR) g.stroke(new Path2D(d)); g.restore(); };
-  const photo = (x, y, w, h) => { if (!a.photo) { g.fillStyle = accent; g.globalAlpha = .28; g.fillRect(x, y, w, h); g.globalAlpha = 1; const z = Math.min(w, h) * .62; chair(x + (w - z) / 2, y + (h - z) / 2, z, ink, .8); return; } const p = a.photo, k = Math.max(w / p.width, h / p.height), sw = w / k, sh = h / k; g.drawImage(p, (p.width - sw) * a.at / 100, (p.height - sh) * a.at / 100, sw, sh, x, y, w, h); };
+  const mark = (x, y, w, color, alpha = 1) => { if (!MARK.naturalWidth) return; const c = document.createElement('canvas'), k = c.getContext('2d'); c.width = Math.round(w); c.height = Math.round(w * MARK.naturalHeight / MARK.naturalWidth); k.imageSmoothingQuality = 'high'; k.drawImage(MARK, 0, 0, c.width, c.height); k.globalCompositeOperation = 'source-in'; k.fillStyle = color; k.fillRect(0, 0, c.width, c.height); g.save(); g.globalAlpha = alpha; g.drawImage(c, x, y); g.restore(); };
+  const photo = (x, y, w, h) => { if (!a.photo) { g.fillStyle = accent; g.globalAlpha = .28; g.fillRect(x, y, w, h); g.globalAlpha = 1; const full = h === H, z = full ? 380 : Math.min(w, h) * .62; mark(x + (w - z) / 2, full ? top + 40 : y + (h - z * .857) / 2, z, ink, .9); return; } const p = a.photo, k = Math.max(w / p.width, h / p.height), sw = w / k, sh = h / k; g.drawImage(p, (p.width - sw) * a.at / 100, (p.height - sh) * a.at / 100, sw, sh, x, y, w, h); };
   // Desconto, título e texto, de cima para baixo ou encostados no fim da área.
   const block = (x, y, w, h, color, end, max = 150) => { const pz = a.percent ? Math.min(h * .4, w * .4, 360) : 0, t = fit(a.title || ' ', '500 $px ' + serif, w, h * (pz ? .28 : .5), max, 40, 1.08), d = a.detail.trim() ? fit(a.detail, '400 $px ' + sans, w, h * .3, 50, 26, 1.36) : null, ph = pz ? pz * .8 + 100 : 0, all = t.h + ph + (d ? d.h + 34 : 0); if (end) y += Math.max(0, h - all);
     y = write(t, x, y, color); if (pz) { g.font = `500 ${pz}px ${serif}`; g.fillStyle = accent; g.fillText(a.percent + '%', x - pz * .03, y + pz * .8, w); small('de desconto', x, y + pz * .8 + 66, w, color, 600, 48); y += ph; } if (d) y = write(d, x, y + 34, color); return y; };
   g.fillStyle = paper; g.fillRect(0, 0, W, H);
   if (a.model === 'linhas') {
     small(a.shop, M, top, W - 2 * M, ink, 600, 40); rule(top + 44, M, W - 2 * M, ink); rule(low - 62, M, W - 2 * M, ink); small(a.foot, M, low, W - 2 * M, ink);
-    const y = block(M, top + 104, W - 2 * M, low - top - 220, ink), z = Math.min(low - 100 - y, 520); if (z > 220) chair(W - M - z * .92, low - 84 - z * .9, z, accent);
+    const y = block(M, top + 104, W - 2 * M, low - top - 220, ink), z = Math.min((low - 150 - y) / .857, 440); if (z > 200) mark(W - M - z, low - 110 - z * .857, z, accent);
   } else if (a.model === 'faixa') {
     g.save(); g.beginPath(); g.rect(0, 0, 190, H); g.clip(); g.fillStyle = ink; g.fillRect(0, 0, 190, H); for (let y = -200, n = 0; y < H + 200; y += 96, n++) { if (n % 2) continue; g.fillStyle = n % 4 ? paper : accent; g.beginPath(); g.moveTo(0, y + 190); g.lineTo(190, y); g.lineTo(190, y + 96); g.lineTo(0, y + 286); g.fill(); } g.restore();
-    const x = 266, w = W - x - 80; small(a.shop, x, top, w, ink, 600, 40); block(x, top + 70, w, low - top - 170, ink, true); small(a.foot, x, low, w, accent, 600);
+    const x = 266, w = W - x - 80; mark(x, top - 60, 210, ink); block(x, top + 150, w, low - top - 250, ink, true); small(a.foot, x, low, w, accent, 600);
   } else if (a.model === 'cartaz') {
-    const box = Math.round(H * (a.detail.trim() ? .33 : .2)), y0 = H - box; small(a.shop, M, top, W - 2 * M, ink, 600, 40);
-    const room = y0 - top - 110, t = fit(a.title || ' ', '800 $px ' + sans, W - 2 * M, a.percent ? room * .42 : room, 300, 48, .98); let y = write(t, M, top + 60, ink); if (a.percent) { const pz = Math.min((y0 - y - 60) * 1.15, 460); g.font = `800 ${pz}px ${sans}`; g.fillStyle = accent; g.fillText('-' + a.percent + '%', M - 8, y + 20 + pz * .76, W - 2 * M); }
+    const box = Math.round(H * (a.detail.trim() ? .33 : .2)), y0 = H - box; mark(M, top - 70, 190, ink);
+    const room = y0 - top - 160, t = fit(a.title || ' ', '800 $px ' + sans, W - 2 * M, a.percent ? room * .42 : room, 300, 48, .98); let y = write(t, M, top + 116, ink); if (a.percent) { const pz = Math.min((y0 - y - 60) * 1.15, 460); g.font = `800 ${pz}px ${sans}`; g.fillStyle = accent; g.fillText('-' + a.percent + '%', M - 8, y + 20 + pz * .76, W - 2 * M); }
     g.fillStyle = ink; g.fillRect(0, y0, W, box); if (a.detail.trim()) write(fit(a.detail, '500 $px ' + sans, W - 2 * M, low - y0 - 130, 50, 24, 1.32), M, y0 + 54, paper); small(a.foot, M, low, W - 2 * M, paper, 600);
   } else if (a.model === 'foto') {
     photo(0, 0, W, H); const shade = g.createLinearGradient(0, 0, 0, H), rgb = [1, 3, 5].map(i => parseInt(paper.slice(i, i + 2), 16)).join(','); for (const [p, o] of [[0, .72], [.2, .1], [.36, .12], [.68, .86], [1, .97]]) shade.addColorStop(p, `rgba(${rgb},${o})`); g.fillStyle = shade; g.fillRect(0, 0, W, H);
-    small(a.shop, M, top, W - 2 * M, ink, 600, 42); block(M, H * .42, W - 2 * M, low - H * .42 - 90, ink, true); small(a.foot, M, low, W - 2 * M, ink, 600);
+    if (a.photo) mark(M, top - 60, 210, ink); else small(a.shop, M, top, W - 2 * M, ink, 600, 42); block(M, H * .42, W - 2 * M, low - H * .42 - 90, ink, true); small(a.foot, M, low, W - 2 * M, ink, 600);
   } else {
     const half = Math.round(H * .46); photo(0, 0, W, half); g.fillStyle = accent; g.fillRect(0, half, W, 12);
-    small(a.shop, M, half + 92, W - 2 * M, accent, 600, 38); block(M, half + 126, W - 2 * M, low - half - 200, ink, false, 120); small(a.foot, M, low, W - 2 * M, ink, 600);
+    if (a.photo) mark(M, half + 42, 150, accent); else small(a.shop, M, half + 92, W - 2 * M, accent, 600, 38); const by = half + (a.photo ? 194 : 126); block(M, by, W - 2 * M, low - by - 150, ink, false, 120); small(a.foot, M, low, W - 2 * M, ink, 600);
   }
   a.file = null; const turn = a.turn = (a.turn || 0) + 1, jpg = !!a.photo && /foto|meia/.test(a.model), type = jpg ? 'image/jpeg' : 'image/png';
   cv.toBlob(b => { if (art === a && a.turn === turn) a.file = new File([b], `arte-${a.size}.${jpg ? 'jpg' : 'png'}`, { type }); }, type, .93);
