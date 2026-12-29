@@ -558,3 +558,6 @@ progress::-webkit-progress-bar{background:var(--linha)}progress::-webkit-progres
 .filepick{position:relative;overflow:hidden;cursor:pointer}.filepick input{position:absolute;inset:0;opacity:0;font-size:0;cursor:pointer}.filepick:focus-within{outline:2px solid var(--tinta);outline-offset:2px}
 .studio input[type=range]{width:100%;accent-color:var(--tinta);padding:0}
 @media(min-width:1000px){.studio{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:36px;align-items:start}.studio>.round,.studio>h1{grid-column:1/-1;justify-self:start}.studio .easel{margin:16px 0 0;top:24px}.studio #arte{max-height:min(70vh,640px);max-width:100%}}
+
+/* Logo ao lado do nome da barbearia */
+.shop-top{display:flex;align-items:center;gap:16px;margin-bottom:14px}.shop-top img{flex:none;border-radius:20px;border:1px solid var(--borda)}.shop-top>div{min-width:0}.shop-top h1,.shop-top p{margin:0}.shop-top p{margin-top:4px}
