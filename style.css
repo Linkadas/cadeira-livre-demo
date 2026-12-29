@@ -341,12 +341,12 @@ input[type=checkbox]{accent-color:var(--azulejo)}
 .abrindo body{overflow:hidden}
 .abrindo #splash{display:grid;place-content:center;justify-items:center;gap:22px;position:fixed;inset:0;z-index:100;background:var(--fundo);color:var(--tinta);transition:opacity .36s ease-out}
 #splash.sai{opacity:0}
-.abrindo #splash{background:#0b0c0d}
+.abrindo #splash{background:#101211}
 #splash .mark{position:relative;width:min(66vw,300px);aspect-ratio:594/509;transition:transform .36s ease-out}#splash.sai .mark{transform:scale(1.05)}
 #splash img,#splash i{position:absolute;inset:0;width:100%;height:100%}
 #splash .sign{clip-path:inset(0 0 35.6% 0);animation:marca .85s .1s cubic-bezier(.2,.8,.2,1) backwards}
 #splash .word{clip-path:inset(64.4% 0 0 0);animation:nome .55s .7s ease-out backwards}
-#splash i{-webkit-mask:url(./logo.png) 0 0/100% 100% no-repeat;mask:url(./logo.png) 0 0/100% 100% no-repeat;background:linear-gradient(110deg,transparent 42%,rgba(255,250,228,.85) 50%,transparent 58%) 130% 0/300% 100% no-repeat;animation:brilho .8s 1.05s ease-in-out both}
+#splash i{-webkit-mask:url(./rn-marca.png) 0 0/100% 100% no-repeat;mask:url(./rn-marca.png) 0 0/100% 100% no-repeat;background:linear-gradient(110deg,transparent 42%,rgba(16,18,17,.5) 50%,transparent 58%) 130% 0/300% 100% no-repeat;animation:brilho .8s 1.05s ease-in-out both}
 @keyframes marca{from{clip-path:inset(64.4% 0 35.6% 0);opacity:0;transform:translateY(14px)}}
 @keyframes nome{from{opacity:0;transform:translateY(10px)}}
 @keyframes brilho{from{background-position:130% 0}to{background-position:-30% 0}}
