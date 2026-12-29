@@ -1224,6 +1224,14 @@ async function seedOwner(db) {
   return true;
 }
 
+// A foto do Renan na equipe vai também para o perfil dele, uma única vez, se ele ainda não tiver foto.
+async function seedOwnerPhoto(db) {
+  if (db.get("SELECT 1 FROM demo_marks WHERE name='foto-dono'")) return false;
+  const u = db.get("SELECT id FROM users WHERE role='admin' AND pro_id=0 AND name='Renan'"), f = db.get("SELECT f.bytes,f.v FROM photos f JOIN pros p ON p.id=f.ref WHERE f.kind='pro' AND p.active=1 AND p.name='Renan'");
+  if (!u || !f) return false;
+  db.run('INSERT OR IGNORE INTO user_photos(user_id,bytes,v) VALUES(?,?,?)', u.id, f.bytes, f.v); db.run("INSERT INTO demo_marks VALUES('foto-dono')"); return true;
+}
+
 // Liga as telas ao servidor que roda no aparelho. Nada do que a pessoa digita sai daqui.
 const store = await new Promise((ok, no) => { const r = indexedDB.open('cadeira-livre', 1); r.onupgradeneeded = () => r.result.createObjectStore('banco'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const io = (mode, fn) => new Promise((ok, no) => { const t = store.transaction('banco', mode), r = fn(t.objectStore('banco')); t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => no(t.error); });
@@ -1243,6 +1251,7 @@ async function open() {
   if (await seedOwner(db)) await save();
   if (db.get("SELECT 1 FROM shop WHERE name='Cadeira Livre'")) { db.run("UPDATE shop SET name='RN for men' WHERE name='Cadeira Livre'"); await save(); }
   await photos(db).catch(e => console.warn('fotos', e));
+  if (await seedOwnerPhoto(db)) await save();
   handler = createApp({ db, demo: true });
 }
 // Fotos publicadas dos barbeiros. Cada uma é aplicada uma vez, para não desfazer o que a pessoa mudar no aparelho dela.
