@@ -12,7 +12,7 @@
     const ready = new Promise(r => { if (app.childElementCount) return r(); const o = new MutationObserver(() => { if (app.childElementCount) { o.disconnect(); r(); } }); o.observe(app, { childList: true }); });
     const tap = new Promise(r => el.addEventListener('click', r, { once: true }));
     // Sai com a tela pronta e o desenho completo; um toque adianta; 8 s é o limite se algo travar.
-    await Promise.race([Promise.all([ready, Promise.race([wait(calm ? 700 : 1700), tap])]), wait(8000)]);
+    await Promise.race([Promise.all([ready, Promise.race([wait(calm ? 700 : 1950), tap])]), wait(8000)]);
     el.classList.add('sai'); await wait(calm ? 0 : 380); root.classList.remove('abrindo'); el.remove();
   });
 })();
