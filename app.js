@@ -18,7 +18,7 @@ const applyTheme = () => { const p = themePref(), dark = p === 'dark' || (p === 
 applyTheme(); themeMq.addEventListener('change', applyTheme);
 const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 
-let search = '', upcoming = 0;
+let seekText = '', search = '', upcoming = 0;
 const blank = pro => ({ step: 1, services: [], pro: pro ?? null, day: null, start: null, part: null, remind: null });
 let cartView = null;
 let cfg, user, draft = blank(), agendaDay, earn = { period: 'week', day: null };
@@ -364,7 +364,7 @@ const views = {
     const line = (act, data, t, sub, pic) => h`<button type="button" class="line-item" data-act="${act}" ${Object.entries(data).map(([k, v]) => h`data-${k}="${v}" `)}>${pic}<span class="grow"><h3>${t}</h3><span class="small muted">${sub}</span></span>${chev}</button>`;
     const box = (title, act, add, data, rows, none) => h`<section><div class="sec-head"><h2>${title}</h2>${act && btn(act, add, 'line mini', data)}</div>${rows.length ? h`<div class="menu">${rows}</div>` : h`<p class="muted">${none}</p>`}</section>`;
     const sec = (kind, title, add, sub, none) => box(title, 'edit', add, { kind }, d[kind].map(x => line('item', { kind, id: x.id }, x.name, sub(x), kind === 'pros' && ava(x))), none);
-    return shell('ajustes', h`<h1>Ajustes</h1>${box('Barbearia', '', '', {}, [line('item', { kind: 'shop', id: 1 }, d.shop.name || 'Sua barbearia', d.shop.name ? `${d.shop.address}, ${d.shop.phone}` : 'Preencha nome, endereço e telefone')])}
+    return shell('ajustes', h`<h1>Ajustes</h1><input type="search" id="procura" value="${seekText}" placeholder="Buscar serviço, barbeiro, produto..." aria-label="Buscar em Ajustes" autocomplete="off"><p class="muted" id="procura-n" role="status" hidden></p>${box('Barbearia', '', '', {}, [line('item', { kind: 'shop', id: 1 }, d.shop.name || 'Sua barbearia', d.shop.name ? `${d.shop.address}, ${d.shop.phone}` : 'Preencha nome, endereço e telefone')])}
       ${sec('pros', 'Profissionais', 'Novo', p => proSub(p), 'Nenhum profissional ainda.')}
       ${sec('services', 'Serviços', 'Novo', s => `${s.minutes} min, ${s.price_note === 'from' ? 'a partir de ' : ''}${priceTag(s, money(s.price_cents))}${s.pros.length === d.pros.length ? '' : ', com ' + d.pros.filter(p => s.pros.includes(p.id)).map(p => p.name).join(' e ')}`, 'Nenhum serviço ainda.')}
       ${box('Folgas e bloqueios', 'block', 'Novo', {}, d.blocks.map(b => line('item', { kind: 'blocks', id: b.id }, `${b.pro}, ${shortDay(b.day)}`, `${hm(b.start_min)} a ${hm(b.end_min)}${b.reason ? ', ' + b.reason : ''}`)), 'Nenhum bloqueio.')}
@@ -702,7 +702,7 @@ const acts = {
       ${(pro || shop) && btn('photo', pic ? 'Trocar foto' : 'Pôr foto', '', photo)}${pro && [btn('hours', 'Horários de trabalho', '', { id: e.id }), btn('prices', 'Preços dele', '', { id: e.id }), btn('access', x.login ? 'Trocar e-mail ou senha de acesso' : 'Criar acesso para o barbeiro', '', { id: e.id })]}${!block && (shop ? btn('shop', 'Editar dados') : btn('edit', pro ? 'Editar nome' : 'Editar', '', { kind, id: e.id }))}
       ${(pro || shop) && pic && btn('unphoto', 'Tirar foto', 'danger', photo)}${pro && x.login && btn('unaccess', 'Tirar acesso ao app', 'danger', { id: e.id, name: x.name })}${!shop && btn('remove', 'Remover ' + (block ? 'bloqueio' : TITLE[kind]), 'danger', { kind, id: e.id, name: block ? 'este bloqueio' : x.name })}</div><button type="button" class="btn line wide" data-close>Fechar</button></div>`); },
   demo: async e => { user = (await api('POST', '/demo-login', { role: e.role })).user; location.hash = TABS[area()][0][0]; await render(); },
-  logout: () => go(async () => { await api('POST', '/logout'); user = null; draft = blank(); location.hash = 'entrar'; }),
+  logout: () => go(async () => { await api('POST', '/logout'); user = null; seekText = ''; draft = blank(); location.hash = 'entrar'; }),
   service: e => { const v = +e.v, s = draft.services; if (!s.includes(v) && s.length >= 8) throw new Error(MANY); draft.services = s.includes(v) ? s.filter(x => x !== v) : [...s, v]; return render(); },
   prices: async e => { const d = await api('GET', '/admin/setup'), p = d.pros.find(x => x.id === +e.id); formModal('Preços de ' + p.name, 'prices', [h`<p class="small muted">Vale para os próximos agendamentos. Quem já marcou mantém o preço.</p>`, d.services.filter(s => s.pros.includes(p.id)).map(s => reais('s' + s.id, `${s.name} (padrão ${money(s.price_cents)})`, priceOf(s, p.id)))], h`data-id="${p.id}"`); },
   stepBack: async () => { if (draft.step === 1) { location.hash = 'inicio'; return; } draft.step--; await render(); scrollTo(0, 0); },
@@ -880,7 +880,19 @@ function findClient() {
   for (const r of box.children) if (r.dataset.cli !== undefined) r.hidden = !(r.dataset.cli.includes(q) && k++ < (novo ? 5 : 1e4)); const no = $('#semcli'); if (no) no.hidden = k > 0;
 }
 const fold = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-function filter() { const q = fold(search.trim()), rows = [...document.querySelectorAll('[data-nome]')]; for (const r of rows) r.hidden = !r.dataset.nome.includes(q); const n = $('#nada'); if (n) n.hidden = rows.some(r => !r.hidden); findClient(); }
+// Busca em Ajustes: cada palavra precisa aparecer no nome, no detalhe ou no título do grupo.
+function seek() {
+  const box = $('#procura'); if (!box) return;
+  const words = fold(seekText).split(/\s+/).filter(Boolean); let total = 0;
+  for (const sec of document.querySelectorAll('main section')) {
+    const title = fold($('h2', sec).textContent); let here = 0;
+    for (const r of sec.querySelectorAll('.line-item')) { const t = title + ' ' + fold($('h3', r).textContent + ' ' + ($('.small', r)?.textContent || '')); r.hidden = !words.every(w => t.includes(w)); if (!r.hidden) here++; }
+    sec.hidden = words.length > 0 && !here; total += here;
+  }
+  const n = $('#procura-n'); n.hidden = !words.length; n.textContent = total ? plural(total, 'resultado', 'resultados') : 'Nada encontrado com "' + seekText.trim() + '".';
+}
+document.addEventListener('input', e => { if (e.target.id === 'procura') { seekText = e.target.value; seek(); } });
+function filter() { seek(); const q = fold(search.trim()), rows = [...document.querySelectorAll('[data-nome]')]; for (const r of rows) r.hidden = !r.dataset.nome.includes(q); const n = $('#nada'); if (n) n.hidden = rows.some(r => !r.hidden); findClient(); }
 document.addEventListener('input', e => { const k = e.target.dataset.art; if (k && art) { art[k] = k === 'at' ? +e.target.value : e.target.value; drawArt(); } });
 document.addEventListener('change', async e => {
   if (e.target.id !== 'artefoto' || !e.target.files[0]) return;

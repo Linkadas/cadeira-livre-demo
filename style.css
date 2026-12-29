@@ -568,7 +568,7 @@ progress::-webkit-progress-bar{background:var(--linha)}progress::-webkit-progres
 .signs{gap:7px}.signs li{display:inline-flex;align-items:center;gap:7px;padding:7px 12px 7px 10px;font-size:.86rem}
 .signs svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;opacity:.85}
 /* Degradê: verde-acinzentado no tema claro e luz champanhe no escuro. Termina na cor de fundo para combinar com o esfumado do menu. */
-:root{--luz1:transparent;--luz2:transparent;--alto:#a9bdb4;--meio:#d3ddd8;--c1:#fff;--c2:#f7faf8;--b1:#48574f;--b2:#141817;--suave:#3f4846}
+:root{--luz1:transparent;--luz2:transparent;--alto:#a9bdb4;--meio:#d3ddd8;--c1:#fff;--c2:#f7faf8;--b1:#5b766a;--b2:#2a3932;--suave:#3f4846}
 [data-tema=dark]{--luz1:rgba(201,160,88,.26);--luz2:rgba(86,112,104,.22);--alto:#1b1914;--meio:#161613;--suave:#9a9f9c;--c1:#201f1b;--c2:#151817;--b1:#fbf7ec;--b2:#d8cdb4}
 body::before{content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;background:radial-gradient(95% 46% at 88% 0,var(--luz1),transparent 72%),radial-gradient(85% 42% at 0 16%,var(--luz2),transparent 74%),linear-gradient(172deg,var(--alto),var(--meio) 30%,var(--fundo) 66%)}
 .panel,.menu,.appt,.duo>*,.place,.team>div,.ticket,.card,.service{background:linear-gradient(155deg,var(--c1),var(--c2))}
@@ -584,3 +584,11 @@ body::before{content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;ba
 .cart .with{display:flex;align-items:center;gap:12px;margin:0;padding:14px 0;border-top:1px solid var(--linha)}.cart .with .ava{width:40px;height:40px;flex:none}
 .cart .total{padding:16px 0;border-top:1px solid var(--linha)}.cart .total small{display:block}.cart .total strong{font:500 1.5rem/1.2 ui-serif,"New York",Georgia,serif;text-align:right}
 .cart>.btn{width:100%;margin-top:8px}
+/* Busca em Ajustes */
+#procura{margin:18px 0 14px}.v-ajustes main h1{margin-bottom:0}#procura-n{margin:0 0 18px}
+/* Tema claro: botões em degradê, no lugar do preto chapado */
+:root:not([data-tema=dark]) :is(.btn:not(.line,.plain,.soft,:disabled),.glide,.chip[aria-pressed=true],.slot[aria-pressed=true],.chips button[aria-pressed=true],.strip [aria-pressed=true] b,.week-pick [aria-pressed=true],.on .glyph){background:linear-gradient(160deg,var(--b1),var(--b2));color:#fff}
+:root:not([data-tema=dark]) :is(.btn.main:not(:disabled),.glide){box-shadow:0 8px 18px -10px rgba(42,57,50,.6)}
+:root:not([data-tema=dark]) :is(nav .badge,.badge,.count,.cart-btn .num){background:#3a4f45;color:#fff}
+:root:not([data-tema=dark]) nav a[aria-current] .badge{background:#fff;color:#2a3932}
+:root:not([data-tema=dark]) #app :is(.btn.line,.btn.soft,.round,.cart-btn){background:linear-gradient(160deg,rgba(255,255,255,.85),rgba(255,255,255,.4));border-color:rgba(42,57,50,.2)}
