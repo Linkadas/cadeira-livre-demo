@@ -20,6 +20,7 @@ const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 
 let search = '', upcoming = 0;
 const blank = pro => ({ step: 1, services: [], pro: pro ?? null, day: null, start: null, part: null, remind: null });
+let cartView = null;
 let cfg, user, draft = blank(), agendaDay, earn = { period: 'week', day: null };
 
 async function api(method, path, body) {
@@ -37,7 +38,8 @@ const icon = { gestao: 'M4 8h16v12H4zM9 8V5h6v3M4 13h16', expediente: 'M12 4a8 8
 const TABS = { client: [['inicio', 'Início'], ['agendar', 'Agendar'], ['horarios', 'Horários'], ['clube', 'Clube'], ['conta', 'Perfil']], admin: [['agenda', 'Agenda'], ['gestao', 'Gestão'], ['ajustes', 'Ajustes'], ['conta', 'Perfil']], barber: [['agenda', 'Agenda'], ['expediente', 'Horários'], ['conta', 'Perfil']] };
 const area = () => user.pro_id ? 'barber' : user.role;
 const shell = (tab, body, view = tab) => h`<div class="shell v-${view} ${user.role === 'admin' ? 'owner' : ''}"><div class="floor"></div><main>${body}</main></div>
-<nav aria-label="Principal"><p class="brand">RN for men</p><div><i class="glide" aria-hidden="true"></i>${TABS[area()].map(([k, n]) => h`<a href="#${k}" ${new Raw(k === tab ? 'aria-current="page"' : '')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon[k]}"/></svg>${n}${k === 'horarios' && upcoming > 0 && h`<span class="badge" aria-label="${plural(upcoming, 'marcado', 'marcados')}">${upcoming}</span>`}</a>`)}</div></nav>`;
+<nav aria-label="Principal"><p class="brand">RN for men</p><div><i class="glide" aria-hidden="true"></i>${TABS[area()].map(([k, n]) => h`<a href="#${k}" ${new Raw(k === tab ? 'aria-current="page"' : '')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon[k]}"/></svg>${n}${k === 'horarios' && upcoming > 0 && h`<span class="badge" aria-label="${plural(upcoming, 'marcado', 'marcados')}">${upcoming}</span>`}${k === 'agendar' && user?.role === 'client' && draft.services.length > 0 && h`<span class="badge" aria-label="${plural(draft.services.length, 'item no carrinho', 'itens no carrinho')}">${draft.services.length}</span>`}</a>`)}</div></nav>`;
+const BAG = h`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l1 12H4zM8.500 10.500V7a3.500 3.500 0 017 0v3.500"/></svg>`;
 const btn = (act, label, cls = '', data = {}) => h`<button type="button" class="btn ${cls}" data-act="${act}" ${Object.entries(data).map(([k, v]) => h`data-${k}="${v}" `)}>${label}</button>`;
 const AMEN = { wifi: 'Wi-Fi', ar: 'Ar-condicionado', cafe: 'Café', estacionamento: 'Estacionamento', acessivel: 'Acesso para cadeira de rodas', criancas: 'Espaço para crianças' };
 const glyph = n => { const t = fold(n);
@@ -135,7 +137,18 @@ const views = {
     if (d.step > 1 && !slots.includes(d.start)) { d.start = null; d.step = 2; }
     const plan = plans[d.start], split = gap(plan), steps = ['Serviço', 'Horário', 'Confirmar'], pro = c.pros.find(p => p.id === d.pro);
     const head = t => h`${(d.step > 1 || sel.length > 0) && h`<button type="button" class="round" data-act="stepBack" aria-label="${['', 'Voltar para o Início', 'Voltar e mudar serviços e pessoas', 'Voltar e mudar o horário'][d.step]}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>`}<ol class="steps" aria-label="Etapas">${steps.map((n, k) => h`<li class="${k + 1 <= d.step ? 'on' : ''}" ${new Raw(k + 1 === d.step ? 'aria-current="step"' : '')}><button type="button" data-act="step" data-v="${k + 1}" ${new Raw(k + 1 < d.step ? '' : 'disabled')}>${n}</button></li>`)}</ol><h1>${t}</h1>`;
-    const bar = (info, sub, act, label, ok, v) => h`<div class="bar ${ok ? 'ready' : ''}">${d.step > 1 && pro && ava(pro)}<div class="grow"><strong class="num">${info}</strong><span class="small muted">${sub}</span></div><button type="button" class="btn main" data-act="${act}" data-v="${v}" ${new Raw(ok ? '' : 'disabled')}>${label}</button></div>`;
+    const bar = (info, sub, act, label, ok, v) => h`<div class="bar ${ok ? 'ready' : ''}"><button type="button" class="cart-btn" data-act="cart" aria-label="Ver carrinho, ${plural(sel.length, 'item', 'itens')}">${BAG}<span class="num">${sel.length}</span></button><div class="grow"><strong class="num">${info}</strong><span class="small muted">${sub}</span></div><button type="button" class="btn main" data-act="${act}" data-v="${v}" ${new Raw(ok ? '' : 'disabled')}>${label}</button></div>`;
+
+    // Carrinho: tudo o que foi escolhido, antes de finalizar.
+    const uniq = [...new Set(d.services)].map(id => sel.find(s => s.id === id)), shownCost = s => d.step > 1 && d.pro ? cost(s) : cost(s, pros.length ? pros.reduce((a, p) => cost(s, p.id) < cost(s, a) ? p.id : a, pros[0].id) : cheap(s));
+    cartView = () => h`<div class="cart"><div class="row between"><h2>Seu carrinho</h2><button type="button" class="round" data-close aria-label="Fechar carrinho"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+      <ul>${uniq.map(s => h`<li><div class="row between"><div class="grow"><h3>${s.name}</h3><p class="small muted">${s.minutes} min${qty(s.id) > 1 ? ' cada' : ''}</p></div><strong class="num">${priceTag(s, (s.price_note === 'from' ? 'a partir de ' : '') + money(shownCost(s) * qty(s.id)))}</strong></div>
+        <div class="row between"><div class="people-qty"><button type="button" data-act="cartQty" data-id="${s.id}" data-v="-1" aria-label="Uma pessoa a menos em ${s.name}" ${new Raw(qty(s.id) < 2 ? 'disabled' : '')}>−</button><span class="num">${plural(qty(s.id), 'pessoa', 'pessoas')}</span><button type="button" data-act="cartQty" data-id="${s.id}" data-v="1" aria-label="Uma pessoa a mais em ${s.name}" ${new Raw(d.services.length >= 8 ? 'disabled' : '')}>+</button></div>${btn('cartDrop', 'Tirar', 'plain danger', { id: s.id })}</div></li>`)}</ul>
+      ${d.step > 1 && pro && h`<p class="with">${ava(pro)}<span>${pro.name}${d.start === null ? '' : ', ' + longDay(d.day).split(',')[0].toLowerCase() + ' às ' + hm(d.start)}</span></p>`}
+      ${!pros.length && h`<p class="err">Nenhum profissional faz todos esses serviços juntos. Tire um deles ou marque separado.</p>`}
+      <div class="row between total"><span>Total<small class="muted">${dur} min</small></span><strong class="num">${amount(uniq.reduce((n, s) => n + shownCost(s) * qty(s.id), 0))}</strong></div>
+      ${btn('cartGo', d.step === 1 || d.start === null ? 'Escolher horário' : d.step === 2 ? 'Revisar' : 'Continuar', 'main wide', { v: d.step === 1 || d.start === null ? 2 : 3 })}
+      ${btn('cartGo', 'Adicionar mais serviços', 'line wide', { v: 1 })}${btn('cartEmpty', 'Esvaziar carrinho', 'plain danger wide')}</div>`;
 
     if (d.step === 1) return shell('agendar', h`${head('O que vamos fazer?')}<input type="search" id="busca" value="${search}" placeholder="Buscar serviço" aria-label="Buscar serviço">
       <div class="services">${c.services.map(s => { const n = qty(s.id); return h`<div class="service ${n ? 'on' : ''}" data-nome="${fold(s.name)}"><button type="button" class="tap" data-act="service" data-v="${s.id}" aria-pressed="${n > 0}"><span class="glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${glyph(s.name)}"/></svg></span><span class="grow"><h3>${s.name}</h3><span class="small muted">${s.minutes} min</span></span><span class="price num">${(from(s) || s.price_note === 'from') && h`<small>a partir de</small>`}${tag(s, cheap(s))}</span></button>
@@ -673,6 +686,12 @@ const photoBtns = (kind, id, has) => [btn('photo', has ? 'Trocar foto' : 'Pôr f
 const checks = (title, prefix, all, on) => h`<fieldset class="checks"><legend>${title}</legend>${Object.entries(all).map(([k, n]) => h`<label><input type="checkbox" name="${prefix}${k}" ${new Raw(on.includes(k) ? 'checked' : '')}>${n}</label>`)}</fieldset>`;
 const shut = (fn, msg) => go(async () => { await fn(); if ($('#dlg').open) $('#dlg').close(); }, msg);
 const howPaid = (title, text, act, id, k = '') => modal(h`<div class="sheet"><h2>${title}</h2><p class="muted">${text}</p><div class="opts">${Object.keys(PAY).map(v => btn(act, PAY[v], '', { id, v, k }))}</div><button type="button" class="btn line wide" data-close>Voltar</button></div>`);
+async function recart(l) {
+  const was = document.activeElement?.dataset, key = was?.act && `[data-act="${was.act}"][data-id="${was.id}"]` + (was.v ? `[data-v="${was.v}"]` : '');
+  draft.services = l; await render(); const d = $('#dlg');
+  if (!l.length) { d.close(); toast('Carrinho vazio.'); return; }
+  if (d.open) { const y = d.scrollTop; d.innerHTML = cartView(); d.scrollTop = y; (key && $(key + ':not([disabled])', d) || $('[data-close]', d))?.focus(); }
+}
 const go = async (fn, msg) => { await fn(); if (msg) toast(msg); await render(); };
 const MANY = 'Escolha até oito serviços por vez.';
 const acts = {
@@ -698,6 +717,11 @@ const acts = {
   unphoto: e => go(async () => { if ($('#dlg').open) $('#dlg').close(); await api('DELETE', e.kind === 'me' ? '/me/photo' : `/admin/photo/${e.kind}/${e.id}`); if (e.kind === 'me') await reloadMe(); }, 'Foto removida.'),
   others: async () => { if (await ask('Sair dos outros aparelhos?', 'Será preciso entrar de novo neles.', 'Sair dos outros')) await go(() => api('POST', '/me/logout-others'), 'Pronto. Só este aparelho continua conectado.'); },
   more: e => { if (draft.services.length >= 8) return; draft.services = [...draft.services, +e.v]; return render(); },
+  cart: () => { modal(cartView()); },
+  cartQty: async e => { const id = +e.id, l = [...draft.services]; if (+e.v > 0) { if (l.length >= 8) throw new Error(MANY); l.push(id); } else l.splice(l.lastIndexOf(id), 1); await recart(l); },
+  cartDrop: e => recart(draft.services.filter(x => x !== +e.id)),
+  cartEmpty: () => recart([]),
+  cartGo: async e => { $('#dlg').close(); draft.step = +e.v; await render(); scrollTo(0, 0); },
   less: e => { const s = [...draft.services], i = s.lastIndexOf(+e.v); if (i < 0) return; s.splice(i, 1); draft.services = s; return render(); },
   shop: () => formModal('Barbearia', 'shop', [field('name', 'Nome', val('name', setup.shop)), field('address', 'Endereço', val('address', setup.shop)), field('phone', 'Telefone', val('phone', setup.shop, { type: 'tel' })), h`<label>Sobre (opcional)<textarea name="about" rows="3" maxlength="600">${setup.shop.about}</textarea></label>`, field('whatsapp', 'WhatsApp com DDD (opcional)', val('whatsapp', setup.shop, { type: 'tel', required: null })), field('instagram', 'Perfil do Instagram (opcional)', val('instagram', setup.shop, { required: null })), checks('No local', 'a_', AMEN, setup.shop.amenities), checks('Como pagar', 'p_', PAY, setup.shop.payments)]),
   pro: e => { draft.pro = +e.v; return render(); }, day: e => { draft.day = e.v; return render(); }, slot: async e => { draft.start = +e.v; await render(); apartNotice(); },
