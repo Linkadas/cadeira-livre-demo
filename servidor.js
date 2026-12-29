@@ -758,7 +758,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       const pro = db.get('SELECT name FROM pros WHERE id=?', a.pro_id).name;
       c.res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
       c.res.setHeader('Content-Disposition', 'attachment; filename="agendamento.ics"');
-      return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Cadeira Livre//PT-BR', 'BEGIN:VEVENT', `UID:${a.id}@cadeira-livre`, `DTSTAMP:${t(now())}`,
+      return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//RN for men//PT-BR', 'BEGIN:VEVENT', `UID:${a.id}@cadeira-livre`, `DTSTAMP:${t(now())}`,
         `DTSTART:${t(toUtc(a.day, a.start_min))}`, `DTEND:${t(toUtc(a.day, a.end_min))}`, `SUMMARY:Barbearia com ${e(pro)}`, `DESCRIPTION:${e(a.items.map(i => i.name).join(' + '))}`,
         ...JSON.parse(a.reminders || c.user.reminders).map(m => m % 60 ? `-PT${m}M` : `-PT${m / 60}H`).flatMap(t => ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Seu horário na barbearia', 'TRIGGER:' + t, 'END:VALARM']), 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
     }],
@@ -1009,7 +1009,7 @@ function seedCatalog(db) {
   const plan = (...v) => db.run('INSERT INTO plans(name,kind,service_id,credits,price_cents,days) VALUES(?,?,?,?,?,?)', ...v);
   plan('Corte da semana', 'subscription', corte, 4, 16000, 30); plan('Cinco barbas', 'package', barba, 5, 15000, 120);
   for (const r of [['Café e água por conta da casa', 60], ['Sobrancelha grátis', 180], ['Corte grátis', 500]]) db.run('INSERT INTO rewards(name,cost) VALUES(?,?)', ...r);
-  db.run('INSERT INTO shop(id,name,address,phone,about,amenities,payments) VALUES(1,?,?,?,?,?,?)', 'Cadeira Livre', 'Rua de Exemplo, 100, São Paulo', '(11) 0000-0000',
+  db.run('INSERT INTO shop(id,name,address,phone,about,amenities,payments) VALUES(1,?,?,?,?,?,?)', 'RN for men', 'Rua de Exemplo, 100, São Paulo', '(11) 0000-0000',
     'Corte e barba com hora marcada.', JSON.stringify(['wifi', 'cafe', 'ar']), JSON.stringify(['pix', 'dinheiro', 'credito', 'debito']));
   for (const p of [['Pomada modeladora', 3900], ['Óleo para barba', 4500]]) db.run('INSERT INTO products(name,price_cents) VALUES(?,?)', ...p);
   return { corte, barba, pros };
@@ -1112,6 +1112,7 @@ async function open() {
   if (await seedFinance(db)) await save();
   if (await seedAdmin(db)) await save();
   if (await seedPrices(db)) await save();
+  if (db.get("SELECT 1 FROM shop WHERE name='Cadeira Livre'")) { db.run("UPDATE shop SET name='RN for men' WHERE name='Cadeira Livre'"); await save(); }
   await photos(db).catch(e => console.warn('fotos', e));
   handler = createApp({ db, demo: true });
 }

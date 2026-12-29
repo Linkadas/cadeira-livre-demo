@@ -16,6 +16,6 @@ addEventListener('click', async e => {
   const l = document.createElement('a'); l.href = URL.createObjectURL(new Blob([text], { type })); l.download = 'agendamento.ics'; l.click();
 }, true);
 // Versão nova publicada: recarrega sozinho em segundos, sem interromper quem está no meio de algo.
-const mine = 'db03149fc5';
+const mine = 'fece7a677f';
 const check = async () => { try { const v = (await (await net('./versao.json?t=' + Date.now(), { cache: 'no-store' })).json()).v; if (v !== mine && Date.now() - (sessionStorage.getItem('tentou') || 0) > 60000 && !document.querySelector('dialog[open]') && !document.activeElement?.matches('input,select,textarea') && !location.hash.startsWith('#agendar') && !/^#(conta|cliente|expediente|gestao|novo|mudar)\//.test(location.hash)) { sessionStorage.setItem('tentou', Date.now()); location.reload(); } } catch {} };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); }); setTimeout(check, 3000); setInterval(() => { if (!document.hidden) check(); }, 15000);

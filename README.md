@@ -1,4 +1,4 @@
-# Cadeira Livre (demonstração)
+# RN for men (demonstração)
 
 App de agendamento para barbearia, com dados fictícios. Tudo o que a pessoa digita fica no aparelho dela.
 
