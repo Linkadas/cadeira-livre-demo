@@ -77,7 +77,7 @@ const sub = () => location.hash.split('/')[1] || '';
 let fromList = false, listY = 0, origin = '';
 const back = () => fromList ? history.back() : location.replace(location.hash.startsWith('#horario/') ? '#horarios' : location.hash.startsWith('#cliente/') ? '#agenda' : location.hash.startsWith('#expediente/') ? '#ajustes' : location.hash.startsWith('#gestao/pessoa') ? '#gestao/equipe' : location.hash === '#gestao/movimentos' ? '#gestao/estoque' : location.hash === '#gestao/arte' ? art?.from || '#gestao/divulgar' : location.hash.startsWith('#gestao/') ? '#gestao' : /^#(novo|mudar)\//.test(location.hash) ? '#agenda' : '#conta');
 const views = {
-  entrar: () => h`<div class="shell bare welcome"><div class="floor"></div><main><img class="crest" src="./icon-192.png" width="112" height="112" alt="RN Barbearia for men"><h1>Sua cadeira está esperando.</h1><p class="lead">Escolha o serviço, o profissional e o horário.</p>
+  entrar: () => h`<div class="shell bare welcome"><div class="floor"></div><main><img class="crest" src="./rn-icone-192.png" width="112" height="112" alt="RN Barbearia for men"><h1>Sua cadeira está esperando.</h1><p class="lead">Escolha o serviço, o profissional e o horário.</p>
     <section><form data-form="login">${field('email', 'E-mail', { type: 'email', autocomplete: 'email' })}${field('password', 'Senha', { type: 'password', autocomplete: 'current-password' })}
     <p class="err" role="alert"></p><button class="btn main wide">Entrar</button></form><a class="btn plain" href="#cadastro">Criar conta</a></section>
     ${cfg.demo && h`<section class="panel"><h2>Demonstração</h2><p class="small muted">Tudo fica só neste aparelho. Entre como cliente para agendar e como dono para ver a agenda. Não use dados nem senhas reais.</p><div class="row actions">${btn('demo', 'Entrar como cliente', 'line', { role: 'client' })}${btn('demo', 'Entrar como dono', 'line', { role: 'admin' })}${btn('demo', 'Entrar como barbeiro', 'line', { role: 'barber' })}</div></section>`}</main></div>`,
@@ -909,7 +909,7 @@ function remind() {
     const el = document.createElement('div'); el.id = 'aviso'; el.setAttribute('role', 'alert');
     el.innerHTML = h`<h3>${title}</h3><p>${text}</p><div class="row">${a.confirmed ? btn('see', 'Ver horário', 'main') : btn('confirm', 'Confirmar presença', 'main', { id: a.id })}${btn('hush', 'Fechar', 'plain')}</div>`;
     document.body.append(el); navigator.vibrate?.(200);
-    if (canNotify() && Notification.permission === 'granted') navigator.serviceWorker.ready.then(r => r.showNotification(title, { body: text, icon: './icon-192.png', tag: key })).catch(() => {});
+    if (canNotify() && Notification.permission === 'granted') navigator.serviceWorker.ready.then(r => r.showNotification(title, { body: text, icon: './rn-icone-192.png', tag: key })).catch(() => {});
     break;
   }
 }
