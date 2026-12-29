@@ -546,3 +546,5 @@ progress::-webkit-progress-bar{background:var(--linha)}progress::-webkit-progres
 .slip .btn{margin-top:10px}.slip label{margin-bottom:6px}
 .slip .btn.danger{margin-top:12px}.paid{flex-wrap:wrap}.paid>p{flex:1 1 100%}
 .slip #arte{border:0;border-radius:6px;background:#fff}
+/* Divulgação */
+.places{margin-top:12px}.places a{text-decoration:none}.places .chev{flex:none}.tight{margin-top:18px}.tight .menu{margin-top:12px}
