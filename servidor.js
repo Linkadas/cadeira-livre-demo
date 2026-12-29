@@ -1101,7 +1101,9 @@ async function seedPrices(db) {
 // Dados públicos da barbearia (endereço, telefone e funcionamento). Só troca o que ainda está com o valor de exemplo.
 async function seedShop(db) {
   db.run('CREATE TABLE IF NOT EXISTS demo_marks(name TEXT PRIMARY KEY) STRICT');
-  if (db.get("SELECT 1 FROM demo_marks WHERE name='loja'")) return false;
+  // Pix e dinheiro, confirmados pelo dono. Vale também para quem já tinha os dados da loja; não mexe no que foi mudado à mão.
+  const pay = () => { if (db.get("SELECT 1 FROM demo_marks WHERE name='pix'")) return false; db.run('UPDATE shop SET payments=? WHERE payments=?', JSON.stringify(['pix', 'dinheiro', 'credito', 'debito']), JSON.stringify(['credito', 'debito'])); db.run("INSERT INTO demo_marks VALUES('pix')"); return true; };
+  if (db.get("SELECT 1 FROM demo_marks WHERE name='loja'")) return pay();
   db.run("UPDATE shop SET name='RN for men' WHERE name='Cadeira Livre'");
   db.run("UPDATE shop SET address=?,phone=?,about=?,amenities=?,payments=? WHERE address='Rua de Exemplo, 100, São Paulo'", 'R. Hiran Leite de Abreu, 825, Jardim Vila Carrão, São Paulo, SP, 08340-200', '(11) 95959-7734', 'Corte e barba com hora marcada. Crianças são bem-vindas.', JSON.stringify(['acessivel', 'criancas', 'estacionamento']), JSON.stringify(['credito', 'debito']));
   for (const { id } of db.all('SELECT id FROM pros')) {
@@ -1110,7 +1112,7 @@ async function seedShop(db) {
     db.run('DELETE FROM hours WHERE pro_id=?', id);
     for (const [d, a, b] of [[0, 480, 840], [2, 600, 1200], [3, 600, 1200], [4, 600, 1200], [5, 600, 1200], [6, 480, 1200]]) db.run('INSERT INTO hours(pro_id,weekday,start_min,end_min) VALUES(?,?,?,?)', id, d, a, b);
   }
-  db.run("INSERT INTO demo_marks VALUES('loja')"); return true;
+  db.run("INSERT INTO demo_marks VALUES('loja')"); pay(); return true;
 }
 
 // Liga as telas ao servidor que roda no aparelho. Nada do que a pessoa digita sai daqui.
