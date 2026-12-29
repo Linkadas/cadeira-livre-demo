@@ -532,27 +532,50 @@ function drawArt(p, dark) {
 }
 function saveFile(file) { const a = document.createElement('a'), u = URL.createObjectURL(file); a.href = u; a.download = file.name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 6e4); }
 async function giveFile(file) { if (!file) throw new Error('Preparando o arquivo. Toque de novo.'); if (navigator.canShare?.({ files: [file] }) && matchMedia('(pointer:coarse)').matches) try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; } saveFile(file); }
-// Comprovante de pagamento: imagem pronta para salvar ou mandar ao funcionário.
+// Comprovante de pagamento: bilhete de papel rasgado, com canhoto, que sai em PDF.
 let slip = null;
 function drawSlip() {
-  const cv = $('#arte'); if (!cv || !slip) return; const x = slip, g = cv.getContext('2d'), W = 1080, L = 90, R = W - 90, ink = '#171a19', soft = '#5d625f', serif = 'ui-serif,"New York",Georgia,serif', sans = '-apple-system,"Segoe UI",Roboto,sans-serif';
-  const wrap = (t, font) => { g.font = font; const out = ['']; for (const w of t.split(/\s+/)) { const next = out.at(-1) ? out.at(-1) + ' ' + w : w; if (g.measureText(next).width > R - L && out.at(-1)) out.push(w); else out[out.length - 1] = next; } return out; };
-  const noteFont = '400 36px ' + sans, note = x.note.trim() ? wrap(x.note.trim(), noteFont) : [], H = 900 + x.lines.length * 72 + (note.length ? 70 + note.length * 50 : 0) + 190;
-  cv.width = W; cv.height = H; g.fillStyle = '#efece3'; g.fillRect(0, 0, W, H); g.strokeStyle = ink; g.lineWidth = 3;
-  const put = (t, font, px, y, color = ink, align = 'left', max = R - L) => { g.font = font; g.fillStyle = color; g.textAlign = align; g.fillText(t, px, y, max); }, rule = (y, w = 3, a = L, b = R) => { g.lineWidth = w; g.beginPath(); g.moveTo(a, y); g.lineTo(b, y); g.stroke(); };
-  put(x.shop.name || 'Barbearia', '500 64px ' + serif, L, 140); put([x.shop.address, x.shop.phone].filter(Boolean).join(', '), '400 30px ' + sans, L, 192, soft); rule(236);
-  put('Comprovante de pagamento', '600 40px ' + sans, L, 312); put('Nº ' + x.no, '400 34px ' + sans, R, 312, soft, 'right', 200);
-  put(x.name, '500 76px ' + serif, L, 430); put([x.role, x.period].filter(Boolean).join(', '), '400 36px ' + sans, L, 488, soft);
-  let y = 590; for (const [n, v] of x.lines) { put(n, '400 38px ' + sans, L, y, ink, 'left', 600); put(v, '400 38px ' + sans, R, y, ink, 'right', 280); y += 72; }
-  rule(y - 16); put('Total pago', '600 42px ' + sans, L, y + 72, ink, 'left', 380); put(money(x.total), '500 88px ' + serif, R, y + 82, ink, 'right', 500);
-  put('Pago em ' + shortDay(x.day) + (x.method ? ', ' + (x.method === 'pix' ? 'Pix' : PAY[x.method].toLowerCase()) : ''), '400 36px ' + sans, L, y + 150, soft); y += 150;
-  if (note.length) { y += 70; for (const l of note) { put(l, noteFont, L, y); y += 50; } }
-  y = H - 130; rule(y, 2, L, 520); rule(y, 2, 560, R); put(x.name, '400 30px ' + sans, L, y + 44, soft, 'left', 430); put(x.shop.name || 'Barbearia', '400 30px ' + sans, 560, y + 44, soft, 'left', 430);
-  x.file = null; const turn = x.turn = (x.turn || 0) + 1; cv.toBlob(b => { if (x.turn === turn) x.file = new File([b], 'comprovante-' + x.no + '.png', { type: 'image/png' }); });
+  const cv = $('#arte'); if (!cv || !slip) return; const x = slip, g = cv.getContext('2d'), W = 1080, A = 44, B = W - 44, L = 116, R = W - 116, ink = '#171a19', soft = '#5d625f', paper = '#f3efe5', serif = 'ui-serif,"New York",Georgia,serif', sans = '-apple-system,"Segoe UI",Roboto,sans-serif';
+  const noteFont = '400 36px ' + sans, note = ['']; g.font = noteFont;
+  for (let w of x.note.trim().split(/\s+/)) { while (g.measureText(w).width > R - L) { let n = w.length; while (g.measureText(w.slice(0, n)).width > R - L) n--; if (note.at(-1)) note.push(''); note[note.length - 1] = w.slice(0, n); note.push(''); w = w.slice(n); } const next = note.at(-1) ? note.at(-1) + ' ' + w : w; if (g.measureText(next).width > R - L) note.push(w); else note[note.length - 1] = next; }
+  if (!note.at(-1)) note.pop();
+  const T = 64, band = 600 + x.lines.length * 72, cut = band + 270 + (note.length ? 30 + note.length * 50 : 0), end = cut + 390, H = end + 64;
+  cv.width = W; cv.height = H; g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  // O rasgo é sorteado pelo número, para não mudar a cada letra do recado.
+  let seed = [...String(x.no)].reduce((n, c) => n * 31 + c.charCodeAt(0), 7) % 2147483647 || 1; const rnd = () => (seed = seed * 48271 % 2147483647) / 2147483647;
+  const torn = (y, from, to) => { const way = Math.sign(to - from); for (let px = from; (to - px) * way > 0; px += way * (9 + rnd() * 20)) g.lineTo(px, y + (rnd() - .5) * 26 + Math.sin(px / 90) * 7); g.lineTo(to, y); };
+  g.beginPath(); g.moveTo(A, T); torn(T, A, B); g.lineTo(B, end); torn(end, B, A); g.closePath(); g.save(); g.shadowColor = 'rgba(0,0,0,.28)'; g.shadowBlur = 26; g.shadowOffsetY = 8; g.fillStyle = paper; g.fill(); g.restore();
+  const put = (t, font, px, y, color = ink, align = 'left', max = R - L) => { g.font = font; g.fillStyle = color; g.textAlign = align; g.fillText(t, px, y, max); }, rule = (y, w, from = L, to = R) => { g.strokeStyle = ink; g.lineWidth = w; g.beginPath(); g.moveTo(from, y); g.lineTo(to, y); g.stroke(); };
+  const shop = x.shop.name || 'Barbearia';
+  put(shop, '500 64px ' + serif, L, 178); put([x.shop.address, x.shop.phone].filter(Boolean).join(', '), '400 30px ' + sans, L, 228, soft); rule(266, 3);
+  put('Comprovante de pagamento', '600 40px ' + sans, L, 338); put('Nº ' + x.no, '400 34px ' + sans, R, 338, soft, 'right', 200);
+  put(x.name, '500 76px ' + serif, L, 446); put([x.role, x.period].filter(Boolean).join(', '), '400 36px ' + sans, L, 502, soft);
+  let y = 590; for (const [n, v] of x.lines) { put(n, '400 38px ' + sans, L, y, ink, 'left', 540); put(v, '400 38px ' + sans, R, y, ink, 'right', 280); y += 72; }
+  g.fillStyle = ink; g.fillRect(L - 26, band - 30, R - L + 52, 150); put('Total pago', '600 42px ' + sans, L, band + 60, paper, 'left', 300); put(money(x.total), '500 92px ' + serif, R, band + 76, paper, 'right', 540);
+  put('Pago em ' + shortDay(x.day) + (x.method ? ', ' + (x.method === 'pix' ? 'Pix' : PAY[x.method].toLowerCase()) : ''), '400 36px ' + sans, L, band + 186, soft);
+  y = band + 252; for (const l of note) { put(l, noteFont, L, y); y += 50; }
+  g.fillStyle = '#fff'; for (const px of [A, B]) { g.beginPath(); g.arc(px, cut, 30, 0, 7); g.fill(); }
+  g.save(); g.setLineDash([16, 14]); rule(cut, 4, A + 46, B - 46); g.restore();
+  put('Canhoto da barbearia', '600 34px ' + sans, L, cut + 82); put('Nº ' + x.no, '400 32px ' + sans, R, cut + 82, soft, 'right', 200);
+  put(x.name + ', ' + x.period, '400 34px ' + sans, L, cut + 140, ink, 'left', 520); put(money(x.total), '500 52px ' + serif, R, cut + 144, ink, 'right', 320);
+  rule(cut + 278, 2, L, 690); put('Recebi o valor acima. Assinatura de ' + x.name, '400 28px ' + sans, L, cut + 320, soft); put('Data', '400 28px ' + sans, 740, cut + 262, soft); rule(cut + 278, 2, 740, R);
+  x.file = null; const turn = x.turn = (x.turn || 0) + 1;
+  cv.toBlob(async b => { const pdf = slipPdf(new Uint8Array(await b.arrayBuffer()), W, H); if (x.turn === turn) x.file = new File([pdf], 'comprovante-' + x.no + '-' + (x.name.normalize('NFD').replace(/[^\w ]/g, '').trim().replace(/ +/g, '-').toLowerCase() || 'pagamento') + '.pdf', { type: 'application/pdf' }); }, 'image/jpeg', .93);
+}
+// Um PDF de uma página, do tamanho do bilhete, com a imagem dentro.
+function slipPdf(jpg, w, h) {
+  const enc = new TextEncoder(), parts = [], at = []; let size = 0; const add = p => { const u = typeof p === 'string' ? enc.encode(p) : p; parts.push(u); size += u.length; }, obj = (n, ...body) => { at[n] = size; add(n + ' 0 obj\n'); body.forEach(add); add('\nendobj\n'); };
+  const pw = 420, ph = Math.round(pw * h / w), draw = `q ${pw} 0 0 ${ph} 0 0 cm /I Do Q`;
+  add('%PDF-1.4\n'); obj(1, '<</Type/Catalog/Pages 2 0 R>>'); obj(2, '<</Type/Pages/Kids[3 0 R]/Count 1>>');
+  obj(3, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${pw} ${ph}]/Resources<</XObject<</I 4 0 R>>>>/Contents 5 0 R>>`);
+  obj(4, `<</Type/XObject/Subtype/Image/Width ${w}/Height ${h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${jpg.length}>>\nstream\n`, jpg, '\nendstream');
+  obj(5, `<</Length ${draw.length}>>\nstream\n${draw}\nendstream`); const x = size;
+  add('xref\n0 6\n0000000000 65535 f \n' + at.slice(1).map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
 }
 async function openSlip(data, undo) {
   slip = { note: '', ...data, shop: (await api('GET', '/catalog')).shop || {} };
-  modal(h`<div class="sheet slip"><h2>Comprovante</h2><canvas id="arte" role="img" aria-label="Comprovante de ${money(slip.total)} para ${slip.name}"></canvas><label>Recado (opcional)<input id="recado" type="text" maxlength="160" placeholder="Ex.: Obrigado pelo mês!"></label>${btn('slipGive', 'Salvar ou compartilhar', 'main wide')}${undo ? btn(undo, 'Desfazer pagamento', 'plain danger wide', { id: slip.no, t: money(slip.total) }) : ''}<button type="button" class="btn line wide" data-close>Fechar</button></div>`); drawSlip();
+  modal(h`<div class="sheet slip"><h2>Comprovante</h2><canvas id="arte" role="img" aria-label="Comprovante de ${money(slip.total)} para ${slip.name}"></canvas><label>Recado (opcional)<input id="recado" type="text" maxlength="160" placeholder="Ex.: Obrigado pelo mês!"></label>${btn('slipGive', 'Compartilhar em PDF', 'main wide')}${undo ? btn(undo, 'Desfazer pagamento', 'plain danger wide', { id: slip.no, t: money(slip.total) }) : ''}<button type="button" class="btn line wide" data-close>Fechar</button></div>`); drawSlip();
 }
 const staffSlip = (x, p) => openSlip({ no: p.id, name: x.name, role: x.role, period: monthName(p.month).toLowerCase().replace(/ de \d{4}$/, '') + ' de ' + p.month.slice(0, 4), total: p.total_cents, day: p.day, method: p.method, lines: [['Salário', p.salary_cents], ['Comissão', p.commission_cents], ['Bônus', p.bonus_cents], ['Descontos', -p.discount_cents], ['Vales já recebidos', -p.advance_cents]].filter(l => l[1]).map(([n, v]) => [n, (v < 0 ? '- ' : '') + money(Math.abs(v))]) }, 'payDrop');
 const commSlip = (p, x) => openSlip({ no: 'C' + x.id, name: p.name, role: 'Comissão', period: shortDay(x.from_day) + ' a ' + shortDay(x.to_day), total: x.amount_cents, day: x.day, method: x.method, lines: [[plural(x.n, 'atendimento', 'atendimentos'), money(x.base_cents)], ['Comissão de ' + x.percent + '%', money(x.amount_cents)]] });
