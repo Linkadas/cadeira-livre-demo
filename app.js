@@ -115,7 +115,8 @@ const views = {
     const pros = c.pros.filter(p => sel.every(s => s.pros.includes(p.id))); if (!pros.some(p => p.id === d.pro)) d.pro = (pros.find(p => p.id === user.fav_pro) || pros[0])?.id ?? null;
     const total = sum(d.pro), sums = pros.map(p => sum(p.id)), least = Math.min(...sums), vary = sums.some(x => x !== least), cheap = s => s.pros.reduce((a, b) => cost(s, b) < cost(s, a) ? b : a, s.pros[0]), from = s => s.pros.some(p => cost(s, p) !== cost(s, cheap(s)));
     const { slots, plans } = d.step > 1 && d.pro ? await api('GET', `/slots?services=${d.services}&pro=${d.pro}&day=${d.day}`) : { slots: [], plans: {} };
-    const gap = l => !!l?.some((p, k) => k && p.start !== l[k - 1].end), also = l => l.slice(1).map(p => hm(p.start)).join(' e ');
+    $('#aviso.apart')?.remove(); grid = { slots, plans };
+    const also = l => l.slice(1).map(p => hm(p.start)).join(' e ');
     if (d.step > 1 && !slots.includes(d.start)) { d.start = null; d.step = 2; }
     const plan = plans[d.start], split = gap(plan), steps = ['Serviço', 'Horário', 'Confirmar'], pro = c.pros.find(p => p.id === d.pro);
     const head = t => h`${(d.step > 1 || sel.length > 0) && h`<button type="button" class="round" data-act="stepBack" aria-label="${['', 'Voltar para o Início', 'Voltar e mudar serviços e pessoas', 'Voltar e mudar o horário'][d.step]}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>`}<ol class="steps" aria-label="Etapas">${steps.map((n, k) => h`<li class="${k + 1 <= d.step ? 'on' : ''}" ${new Raw(k + 1 === d.step ? 'aria-current="step"' : '')}><button type="button" data-act="step" data-v="${k + 1}" ${new Raw(k + 1 < d.step ? '' : 'disabled')}>${n}</button></li>`)}</ol><h1>${t}</h1>`;
@@ -680,13 +681,15 @@ const acts = {
   more: e => { draft.services = [...draft.services, +e.v]; return render(); },
   less: e => { const s = [...draft.services]; s.splice(s.lastIndexOf(+e.v), 1); draft.services = s; return render(); },
   shop: () => formModal('Barbearia', 'shop', [field('name', 'Nome', val('name', setup.shop)), field('address', 'Endereço', val('address', setup.shop)), field('phone', 'Telefone', val('phone', setup.shop, { type: 'tel' })), h`<label>Sobre (opcional)<textarea name="about" rows="3" maxlength="600">${setup.shop.about}</textarea></label>`, field('whatsapp', 'WhatsApp com DDD (opcional)', val('whatsapp', setup.shop, { type: 'tel', required: null })), field('instagram', 'Perfil do Instagram (opcional)', val('instagram', setup.shop, { required: null })), checks('No local', 'a_', AMEN, setup.shop.amenities), checks('Como pagar', 'p_', PAY, setup.shop.payments)]),
-  pro: e => { draft.pro = +e.v; return render(); }, day: e => { draft.day = e.v; return render(); }, slot: e => { draft.start = +e.v; return render(); },
+  pro: e => { draft.pro = +e.v; return render(); }, day: e => { draft.day = e.v; return render(); }, slot: async e => { draft.start = +e.v; await render(); apartNotice(); },
+  together: async e => { draft.start = +e.v; draft.part = draft.start < 720 ? 'Manhã' : draft.start < 1080 ? 'Tarde' : 'Noite'; await render(); toast('Pronto: ' + grid.plans[draft.start].map(p => hm(p.start)).join(' e ') + ', um logo depois do outro.'); },
   async book() {
     let id, ids, starts; try { ({ id, ids, starts } = await api('POST', '/appointments', { services: draft.services, pro: draft.pro, day: draft.day, start: draft.start, reminders: draft.remind ?? user.reminders })); } catch (x) { toast(x.message); return render(); }
     draft = blank(draft.pro); const moved = new Promise(r => addEventListener('hashchange', r, { once: true })); location.hash = 'horario/' + id; await moved;
     const a = (await refreshSoon()).find(x => x.id === id); if (!a) return;
     for (const x of soon) if (ids.includes(x.id)) markPast(x); // não avisa do que acabou de marcar
-    modal(h`<div class="done"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="22"/><path d="M15 24.500l6.500 6.500L34 18"/></svg><h2>Agendamento realizado com sucesso</h2><p class="when">${longDay(a.day)}, às ${starts.map(hm).join(' e ')}</p><p class="muted">${starts.length > 1 ? `${starts.length} horários` : names(a)} com ${a.pro}</p>
+    if (starts.length > 1) tell('Seus horários ficaram separados', `${cap(longDay(a.day))}: ${inWords(starts.map(hm))}, com ${a.pro}.`, 'separado:' + id);
+    modal(h`<div class="done"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="22"/><path d="M15 24.500l6.500 6.500L34 18"/></svg><h2>Agendamento realizado com sucesso</h2><p class="when">${longDay(a.day)}, às ${starts.map(hm).join(' e ')}</p><p class="muted">${starts.length > 1 ? `${starts.length} horários` : names(a)} com ${a.pro}</p>${starts.length > 1 && h`<p class="muted">Os horários ficaram separados porque o tempo entre eles já estava ocupado.</p>`}
       <p class="small muted">Confirme sua presença para a barbearia saber que você vem. Se não puder ir, cancele pelo app.${a.reminders.length ? ' Avisaremos ' + whenList(a.reminders) + ', com o app aberto.' : ''}</p>${btn('confirm', 'Confirmar presença', 'main wide', { id })}<button type="button" class="btn line wide" data-close>Confirmar depois</button>${starts.length === 1 && h`<a class="btn plain" href="/api/appointments/${id}/ics" download>Pôr na agenda do celular</a>`}</div>`);
   },
   async again(e) { const c = await api('GET', '/catalog'), n = e.names.split('|'); draft.services = c.services.flatMap(s => n.filter(x => x === s.name).map(() => s.id)); draft.step = 2; location.hash = 'agendar'; },
@@ -893,6 +896,17 @@ function watchChanges() {
 }
 // Lembretes: cada marca avisa uma vez por agendamento, em cada aparelho.
 const markPast = a => localStorage.setItem('aviso:' + a.id, a.reminders.filter(s => minsTo(a.at) <= s).sort((x, y) => x - y)[0] ?? 9999);
+// Grupo que não cabe em sequência: o cliente é avisado ao escolher a hora e ao confirmar.
+let grid = { slots: [], plans: {} };
+const gap = l => !!l?.some((p, k) => k && p.start !== l[k - 1].end), inWords = l => l.length > 1 ? l.slice(0, -1).join(', ') + ' e ' + l.at(-1) : l[0];
+const tell = (title, body, tag) => { if (canNotify() && Notification.permission === 'granted') navigator.serviceWorker.ready.then(r => r.showNotification(title, { body, icon: './rn-icone-192.png', tag })).catch(() => {}); };
+function apartNotice() {
+  const plan = grid.plans[draft.start]; if (!gap(plan) || draft.step !== 2) return;
+  const near = grid.slots.filter(x => !gap(grid.plans[x])).sort((a, b) => Math.abs(a - draft.start) - Math.abs(b - draft.start))[0];
+  hush(); const el = document.createElement('div'); el.id = 'aviso'; el.className = 'apart'; el.setAttribute('role', 'alert');
+  el.innerHTML = h`<h3>Os horários ficaram separados</h3><p>O tempo entre um e outro já está ocupado. Ficou assim: ${inWords(plan.map((p, k) => `pessoa ${k + 1} às ${hm(p.start)}`))}.</p><div class="row">${btn('hush', 'Tudo bem', 'main')}${near !== undefined && btn('together', 'Juntos às ' + hm(near), 'line', { v: near })}</div>`;
+  document.body.append(el); navigator.vibrate?.(80);
+}
 const canNotify = () => isSecureContext && 'Notification' in window && 'serviceWorker' in navigator;
 const hush = () => $('#aviso')?.remove();
 async function refreshSoon() {
@@ -910,14 +924,14 @@ function remind() {
     const el = document.createElement('div'); el.id = 'aviso'; el.setAttribute('role', 'alert');
     el.innerHTML = h`<h3>${title}</h3><p>${text}</p><div class="row">${a.confirmed ? btn('see', 'Ver horário', 'main') : btn('confirm', 'Confirmar presença', 'main', { id: a.id })}${btn('hush', 'Fechar', 'plain')}</div>`;
     document.body.append(el); navigator.vibrate?.(200);
-    if (canNotify() && Notification.permission === 'granted') navigator.serviceWorker.ready.then(r => r.showNotification(title, { body: text, icon: './rn-icone-192.png', tag: key })).catch(() => {});
+    tell(title, text, key);
     break;
   }
 }
 const sync = () => refreshSoon().then(remind).catch(() => {});
 setInterval(remind, 15000); setInterval(sync, 300000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
-addEventListener('hashchange', sync);
+addEventListener('hashchange', () => { $('#aviso.apart')?.remove(); sync(); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 try { [cfg, { user }] = await Promise.all([api('GET', '/config'), api('GET', '/session')]); await render(); sync(); if (cfg.live) watchChanges(); }
 catch (e) { $('#app').innerHTML = h`<main><h1>Sem conexão</h1><p class="lead">${e.message}</p></main>`; }
