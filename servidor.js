@@ -223,6 +223,15 @@ function openDb(path) {
     id INTEGER PRIMARY KEY, title TEXT NOT NULL, detail TEXT NOT NULL, percent INTEGER NOT NULL CHECK(percent BETWEEN 0 AND 90), service_id INTEGER NOT NULL DEFAULT 0, from_day TEXT NOT NULL, to_day TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1) STRICT;
     CREATE TABLE IF NOT EXISTS stock_moves(
     id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES products(id), kind TEXT NOT NULL, qty INTEGER NOT NULL, left_qty INTEGER NOT NULL, note TEXT NOT NULL, day TEXT NOT NULL, created INTEGER NOT NULL) STRICT;`);
+  // Promoção e plano podem valer para vários serviços: cada barbeiro tem o próprio "Corte". service_id guarda o primeiro.
+  raw.exec(`CREATE TABLE IF NOT EXISTS promo_services(promo_id INTEGER NOT NULL REFERENCES promos(id) ON DELETE CASCADE, service_id INTEGER NOT NULL, PRIMARY KEY(promo_id,service_id)) STRICT;
+    CREATE TABLE IF NOT EXISTS plan_services(plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE, service_id INTEGER NOT NULL, PRIMARY KEY(plan_id,service_id)) STRICT;
+    CREATE TABLE IF NOT EXISTS purchase_services(purchase_id INTEGER NOT NULL REFERENCES purchases(id) ON DELETE CASCADE, service_id INTEGER NOT NULL, PRIMARY KEY(purchase_id,service_id)) STRICT;
+    CREATE VIEW IF NOT EXISTS promo_cover AS SELECT id promo_id,service_id FROM promos WHERE service_id>0 UNION SELECT promo_id,service_id FROM promo_services;
+    CREATE VIEW IF NOT EXISTS plan_cover AS SELECT id plan_id,service_id FROM plans UNION SELECT plan_id,service_id FROM plan_services;
+    CREATE VIEW IF NOT EXISTS purchase_cover AS SELECT id purchase_id,service_id FROM purchases UNION SELECT purchase_id,service_id FROM purchase_services;`);
+  // Porcentagem que ninguém confirmou: aparece como exemplo até o dono definir a dele.
+  if (!has('pros', 'commission_demo')) raw.exec('ALTER TABLE pros ADD COLUMN commission_demo INTEGER NOT NULL DEFAULT 0');
   const cache = new Map();
   const st = sql => { if (!cache.has(sql)) cache.set(sql, raw.prepare(sql)); return cache.get(sql); };
   return {
@@ -281,11 +290,26 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
   const rules = () => db.get('SELECT * FROM rules WHERE id=1');
   // Bloqueado pelo dono, ou passou do limite de faltas desde a última liberação.
   const barred = u => { const lim = rules().miss_limit; return !!u.blocked || lim > 0 && db.get("SELECT COUNT(*) n FROM appointments WHERE user_id=? AND status='noshow' AND forgiven=0", u.id).n >= lim; };
-  const promosNow = () => db.all('SELECT id,title,detail,percent,service_id,from_day,to_day FROM promos WHERE active=1 AND to_day>=? AND (service_id=0 OR service_id IN(SELECT id FROM services WHERE active=1)) ORDER BY from_day,id', today());
+  // Serviços atuais ligados a uma promoção, plano ou compra. Os que saíram da lista não contam.
+  const covered = (k, id) => db.all(`SELECT s.id,s.name,s.price_note note FROM ${k}_cover c JOIN services s ON s.id=c.service_id WHERE c.${k}_id=? AND s.active=1 ORDER BY s.name`, id);
+  // services nulo quer dizer todos; lista vazia, nenhum.
+  const promoOut = p => ({ ...p, services: p.service_id ? covered('promo', p.id).map(s => s.id) : null });
+  const promosNow = () => db.all('SELECT id,title,detail,percent,service_id,from_day,to_day FROM promos WHERE active=1 AND to_day>=? ORDER BY from_day,id', today()).map(promoOut).filter(p => !p.services || p.services.length);
+  const plansNow = by => db.all(`SELECT p.*,s.name service FROM plans p JOIN services s ON s.id=p.service_id WHERE p.active=1 ORDER BY p.${by}`).map(p => ({ ...p, services: covered('plan', p.id) }));
+  const teamNames = () => db.all('SELECT name FROM pros').map(p => p.name);
+  const link = (k, id, ids) => { db.run(`DELETE FROM ${k}_services WHERE ${k}_id=?`, id); for (const s of ids) db.run(`INSERT OR IGNORE INTO ${k}_services VALUES(?,?)`, id, s); };
+  const chosen = l => { if (!Array.isArray(l) || !l.length || l.length > 200) bad('Escolha pelo menos um serviço.'); return [...new Set(l.map(x => db.get('SELECT id FROM services WHERE id=? AND active=1', int(x, 'serviço', 1, 1e9))?.id ?? bad('Escolha o serviço.')))]; };
+  // Serviço "No plano" gasta um uso. Quem já marcou com o plano reserva o uso até o atendimento.
+  function planFits(uid, wants) {
+    const pool = purchasesOf(uid).filter(p => p.status === 'active').map(p => ({ ...p, ids: p.services.map(s => s.id) })).sort((a, b) => a.expires < b.expires ? -1 : 1);
+    const take = w => { const p = pool.find(p => p.remaining > 0 && p.ids.includes(w.id) && p.starts <= w.day && p.expires >= w.day); if (p) p.remaining--; return !!p; };
+    for (const w of db.all("SELECT i.service_id id,a.day FROM appointment_items i JOIN appointments a ON a.id=i.appointment_id JOIN services s ON s.id=i.service_id WHERE a.user_id=? AND a.status='booked' AND s.price_note='plan'", uid)) take(w);
+    return wants.every(take);
+  }
   // Preço no dia do atendimento, com a maior promoção que vale para o serviço.
-  const priceOn = (s, day, pro) => { const own = db.get('SELECT price_cents c FROM pro_prices WHERE service_id=? AND pro_id=?', s.id, pro)?.c ?? s.price_cents, p = db.get('SELECT MAX(percent) p FROM promos WHERE active=1 AND service_id IN(0,?) AND ? BETWEEN from_day AND to_day', s.id, day).p || 0; return Math.round(own * (100 - p) / 100); };
-  const promo = b => { const v = { title: text(b.title, 'título', 60, 2), detail: b.detail ? text(b.detail, 'descrição', 160) : '', percent: int(b.percent, 'desconto', 0, 90), service_id: int(b.service, 'serviço', 0, 1e9), from_day: validDay(b.from) ? b.from : bad('Confira o início.'), to_day: validDay(b.to) ? b.to : bad('Confira o fim.') };
-    if (v.to_day < v.from_day) bad('O fim precisa ser depois do início.'); if (v.service_id && !db.get('SELECT 1 FROM services WHERE id=? AND active=1', v.service_id)) bad('Escolha o serviço.'); return v; };
+  const priceOn = (s, day, pro) => { const own = db.get('SELECT price_cents c FROM pro_prices WHERE service_id=? AND pro_id=?', s.id, pro)?.c ?? s.price_cents, p = db.get('SELECT MAX(percent) p FROM promos WHERE active=1 AND (service_id=0 OR EXISTS(SELECT 1 FROM promo_cover c WHERE c.promo_id=promos.id AND c.service_id=?)) AND ? BETWEEN from_day AND to_day', s.id, day).p || 0; return Math.round(own * (100 - p) / 100); };
+  const promo = b => { const list = b.services === undefined || b.services === null ? null : chosen(b.services); const v = { title: text(b.title, 'título', 60, 2), detail: b.detail ? text(b.detail, 'descrição', 160) : '', percent: int(b.percent, 'desconto', 0, 90), service_id: list ? list[0] : int(b.service ?? 0, 'serviço', 0, 1e9), from_day: validDay(b.from) ? b.from : bad('Confira o início.'), to_day: validDay(b.to) ? b.to : bad('Confira o fim.') };
+    if (v.to_day < v.from_day) bad('O fim precisa ser depois do início.'); if (v.service_id && !db.get('SELECT 1 FROM services WHERE id=? AND active=1', v.service_id)) bad('Escolha o serviço.'); return { v, list: list || [] }; };
   const product = id => db.get('SELECT * FROM products WHERE id=? AND active=1', id) || (() => { throw new Fail(404, 'Produto não encontrado.'); })();
   function moveStock(p, kind, left, note) {
     db.run('UPDATE products SET stock=? WHERE id=?', left, p.id);
@@ -407,21 +431,21 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     const end = monthEnd(month), sum = k => db.get('SELECT COALESCE(SUM(cents),0) n FROM staff_entries WHERE staff_id=? AND kind=? AND pay_id=0 AND day<=?', s.id, k, end).n;
     const percent = s.pro_id ? db.get('SELECT commission c FROM pros WHERE id=?', s.pro_id).c : 0, d = s.pro_id ? dueOf(s.pro_id, '2000-01-01', end) : { n: 0, base: 0 };
     const x = { salary: db.get('SELECT 1 FROM staff_pays WHERE staff_id=? AND month=? AND salary_cents>0', s.id, month) ? 0 : s.salary_cents, percent, n: d.n, base: d.base, commission: Math.round(d.base * percent / 100), bonus: sum('bonus'), discount: sum('desconto'), advance: sum('vale') };
-    return { ...x, total: x.salary + x.commission + x.bonus - x.discount - x.advance };
+    return { ...x, sample: s.pro_id ? db.get('SELECT commission_demo d FROM pros WHERE id=?', s.pro_id).d : 0, total: x.salary + x.commission + x.bonus - x.discount - x.advance };
   }
   const staffAt = id => db.get('SELECT s.*,COALESCE((SELECT name FROM pros p WHERE p.id=s.pro_id),s.name) name FROM staff s WHERE s.id=?', id) || (() => { throw new Fail(404, 'Funcionário não encontrado.'); })();
   const expense = b => ({ name: text(b.name, 'nome', 80, 2), category: CATEGORIES.includes(b.category) ? b.category : bad('Escolha o tipo da despesa.'), cents: int(b.cents, 'valor', 1, 1e9), due: validDay(b.due) ? b.due : bad('Confira o vencimento.') });
   // Conta de barbeiro só alcança o que é dele. A do dono alcança tudo.
   const own = (c, pro) => { if (c.user.pro_id && c.user.pro_id !== pro) throw new Fail(403, 'Isto é de outro profissional.'); };
   const dropAccess = pro => { for (const u of db.all('SELECT id FROM users WHERE pro_id=?', pro)) { db.run('DELETE FROM sessions WHERE user_id=?', u.id); db.run('DELETE FROM user_photos WHERE user_id=?', u.id); db.run('DELETE FROM users WHERE id=?', u.id); } };
-  const withItems = rows => rows.map(a => ({ ...a, items: db.all('SELECT i.id,i.name,i.minutes,i.price_cents,i.points,i.covered_by,s.price_note note FROM appointment_items i LEFT JOIN services s ON s.id=i.service_id WHERE i.appointment_id=? ORDER BY i.id', a.id) }));
+  const withItems = rows => rows.map(a => ({ ...a, items: db.all('SELECT i.id,i.service_id,i.name,i.minutes,i.price_cents,i.points,i.covered_by,s.price_note note FROM appointment_items i LEFT JOIN services s ON s.id=i.service_id WHERE i.appointment_id=? ORDER BY i.id', a.id) }));
   const cutsOf = id => db.all('SELECT id FROM cut_photos WHERE appointment_id=? ORDER BY id', id).map(p => p.id);
   // Só a barbearia e o próprio cliente alcançam a foto de um corte.
   const cutPhoto = c => db.get('SELECT p.id,p.bytes,a.pro_id FROM cut_photos p JOIN appointments a ON a.id=p.appointment_id WHERE p.id=? AND (?=1 OR a.user_id=?)', c.id, c.user.role === 'admin' ? 1 : 0, c.user.id) || (() => { throw new Fail(404, 'Foto não encontrada.'); })();
   const cutOf = c => { const a = db.get("SELECT id,day,pro_id FROM appointments WHERE id=? AND status IN('booked','done')", c.id); if (!a) throw new Fail(404, 'Atendimento não encontrado.'); own(c, a.pro_id); if (a.day > today()) throw new Fail(409, 'Este atendimento ainda não aconteceu.'); return a; };
   const balance = uid => db.get('SELECT COALESCE(SUM(delta),0) n FROM points_ledger WHERE user_id=?', uid).n;
   const purchasesOf = uid => db.all(`SELECT p.*, s.name service, p.credits-(SELECT COUNT(*) FROM appointment_items i WHERE i.covered_by=p.id) remaining
-    FROM purchases p JOIN services s ON s.id=p.service_id WHERE p.user_id=? AND p.status<>'cancelled' ORDER BY p.id DESC`, uid);
+    FROM purchases p JOIN services s ON s.id=p.service_id WHERE p.user_id=? AND p.status<>'cancelled' ORDER BY p.id DESC`, uid).map(p => ({ ...p, services: covered('purchase', p.id) }));
   const mine = c => db.get('SELECT * FROM appointments WHERE id=? AND user_id=?', c.id, c.user.id) || (() => { throw new Fail(404, 'Agendamento não encontrado.'); })();
   const ahead = a => { const lim = rules().cancel_min, gap = toUtc(a.day, a.start_min) - now(); if (lim && gap > 0 && gap < lim * 6e4) throw new Fail(409, `Pelo app, dá para cancelar até ${lim < 60 ? lim + ' minutos' : lim / 60 + (lim === 60 ? ' hora' : ' horas')} antes. Fale com a barbearia.`); if (toUtc(a.day, a.start_min) <= now()) throw new Fail(409, 'Este horário já começou. Fale com a barbearia.'); return a; };
   const changed = (r, msg) => { if (!r.changes) throw new Fail(409, msg); return { ok: true }; };
@@ -437,7 +461,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     services: b => ({ name: text(b.name, 'nome'), minutes: int(b.minutes, 'duração', 5, 480), price_cents: int(b.price_cents, 'preço', 0, 1e7), points: int(b.points, 'pontos', 0, 1e5), ...(b.price_note === undefined ? {} : { price_note: ['', 'from', 'ask', 'plan'].includes(b.price_note) ? b.price_note : bad('Confira como o preço aparece.') }) }),
     pros: b => ({ name: text(b.name, 'nome') }),
     plans: b => ({ name: text(b.name, 'nome'), kind: ['package', 'subscription'].includes(b.kind) ? b.kind : bad('Escolha pacote ou assinatura.'),
-      service_id: db.get('SELECT id FROM services WHERE id=?', int(b.service_id, 'serviço', 1, 1e9))?.id ?? bad('Escolha o serviço.'),
+      service_id: b.services !== undefined ? chosen(b.services)[0] : db.get('SELECT id FROM services WHERE id=?', int(b.service_id, 'serviço', 1, 1e9))?.id ?? bad('Escolha o serviço.'),
       credits: int(b.credits, 'usos', 1, 100), price_cents: int(b.price_cents, 'preço', 0, 1e7), days: int(b.days, 'validade', 1, 730) }),
     products: b => ({ name: text(b.name, 'nome'), price_cents: int(b.price_cents, 'preço', 0, 1e7) }),
     rewards: b => ({ name: text(b.name, 'nome'), cost: int(b.cost, 'pontos', 1, 1e6) }),
@@ -504,11 +528,11 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       db.tx(() => { db.run('UPDATE users SET pass=? WHERE id=?', h, c.user.id); db.run('DELETE FROM sessions WHERE user_id=? AND token_hash<>?', c.user.id, sha(c.token)); });
       return { ok: true };
     }],
-    'GET /api/catalog': ['any', () => ({ promos: promosNow(),
+    'GET /api/catalog': ['any', c => ({ promos: promosNow(), team: teamNames(),
       // Serviço que ninguém da equipe atual faz não é oferecido.
-      shop: shop(), services: withPros(db.all('SELECT * FROM services WHERE active=1 ORDER BY name')).filter(s => s.pros.length || !db.get('SELECT 1 FROM pros WHERE active=1')), pros: prosWithPhoto().filter(p => !db.get('SELECT 1 FROM services WHERE active=1') || db.get('SELECT 1 FROM services s WHERE s.active=1 AND (NOT EXISTS(SELECT 1 FROM service_pros WHERE service_id=s.id) OR EXISTS(SELECT 1 FROM service_pros WHERE service_id=s.id AND pro_id=?))', p.id)), week: week(), now: local(now()),
+      shop: shop(), services: withPros(db.all('SELECT * FROM services WHERE active=1 ORDER BY name')).filter(s => s.pros.length || !db.get('SELECT 1 FROM pros WHERE active=1')).filter(s => s.price_note !== 'plan' || c.user.role !== 'client' || planFits(c.user.id, [{ id: s.id, day: today() }])), pros: prosWithPhoto().filter(p => !db.get('SELECT 1 FROM services WHERE active=1') || db.get('SELECT 1 FROM services s WHERE s.active=1 AND (NOT EXISTS(SELECT 1 FROM service_pros WHERE service_id=s.id) OR EXISTS(SELECT 1 FROM service_pros WHERE service_id=s.id AND pro_id=?))', p.id)), week: week(), now: local(now()),
       products: db.all('SELECT id,name,price_cents FROM products WHERE active=1 ORDER BY name'),
-      plans: db.all('SELECT p.*,s.name service FROM plans p JOIN services s ON s.id=p.service_id WHERE p.active=1 AND s.active=1 ORDER BY p.price_cents'),
+      plans: plansNow('price_cents').filter(p => p.services.length),
       rewards: db.all('SELECT * FROM rewards WHERE active=1 ORDER BY cost') })],
     'GET /api/slots': ['any', c => {
       const sv = pickServices((c.q.get('services') || '').split(',').map(Number));
@@ -526,7 +550,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       const visits = db.all("SELECT substr(day,1,7) month,SUM(paid_cents) cents FROM appointments WHERE user_id=? AND status='done' GROUP BY 1", c.user.id);
       const plans = db.all("SELECT substr(starts,1,7) month,SUM(price_cents) cents FROM purchases WHERE user_id=? AND status='active' GROUP BY 1", c.user.id);
       const m = {}; for (const r of visits) (m[r.month] ??= { visits: 0, plans: 0 }).visits += r.cents; for (const r of plans) (m[r.month] ??= { visits: 0, plans: 0 }).plans += r.cents;
-      return { appointments: appts, points: balance(c.user.id), purchases: purchasesOf(c.user.id),
+      return { team: teamNames(), appointments: appts, points: balance(c.user.id), purchases: purchasesOf(c.user.id),
         ledger: db.all('SELECT delta,reason,created FROM points_ledger WHERE user_id=? ORDER BY id DESC LIMIT 50', c.user.id),
         redemptions: db.all('SELECT * FROM redemptions WHERE user_id=? ORDER BY id DESC LIMIT 20', c.user.id),
         spending: Object.entries(m).sort((a, b) => b[0].localeCompare(a[0])).map(([month, v]) => ({ month, ...v })) };
@@ -538,6 +562,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         if (!canDo(pro, sv)) throw new Fail(409, 'Este profissional não faz um dos serviços escolhidos.');
         const plan = plansFor(pro, day, sv).find(p => p[0].start === start); if (!plan) throw new Fail(409, 'Este horário acabou de ser ocupado. Escolha outro.');
         if (db.get("SELECT COUNT(*) n FROM appointments WHERE user_id=? AND status='booked' AND day>=?", c.user.id, today()).n + place.count(plan) > rules().max_open) throw new Fail(409, `Você já tem ${rules().max_open} horários marcados.`);
+        if (!planFits(c.user.id, sv.filter(s => s.price_note === 'plan').map(s => ({ id: s.id, day })))) throw new Fail(409, 'Você não tem usos do plano para este serviço nesse dia.');
         if (barred(c.user)) throw new Fail(403, 'Fale com a barbearia para marcar um novo horário.');
         return place(c.user.id, pro, day, plan, rem);
       });
@@ -621,10 +646,10 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         return { expected, diff: counted - expected }; });
     }],
     'GET /api/admin/commission': ['admin', c => {
-      const s = span(c); return { ...s, today: today(), pros: db.all('SELECT id,name,commission percent,active FROM pros ORDER BY name').map(p => { const d = dueOf(p.id, s.from, s.to);
+      const s = span(c); return { ...s, today: today(), pros: db.all('SELECT id,name,commission percent,commission_demo sample,active FROM pros ORDER BY name').map(p => { const d = dueOf(p.id, s.from, s.to);
         return { ...p, photo: photo('pro', p.id), n: d.n, base: d.base, due: Math.round(d.base * p.percent / 100), paid: db.all('SELECT * FROM payouts WHERE pro_id=? AND to_day>=? AND from_day<=? ORDER BY id DESC', p.id, s.from, s.to) }; }).filter(p => p.active || p.n || p.paid.length) };
     }],
-    'PUT /api/admin/commission/:id': ['admin', c => changed(db.run('UPDATE pros SET commission=? WHERE id=?', int(c.body.percent, 'porcentagem', 0, 100), c.id), 'Profissional não encontrado.')],
+    'PUT /api/admin/commission/:id': ['admin', c => changed(db.run('UPDATE pros SET commission=?,commission_demo=0 WHERE id=?', int(c.body.percent, 'porcentagem', 0, 100), c.id), 'Profissional não encontrado.')],
     // O valor esperado vem da tela: se algo mudou no meio, o dono confere de novo antes de registrar.
     'POST /api/admin/commission/:id/pay': ['admin', c => {
       const { from, to } = c.body; if (!validDay(from) || !validDay(to) || from > to) bad('Período inválido.');
@@ -652,9 +677,9 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         return changed(db.run(`UPDATE users SET ${q} WHERE id=? AND role='client'`, ...(c.action === 'sent' ? [today()] : []), c.id), 'Cliente não encontrado.');
       });
     }],
-    'GET /api/admin/promos': ['admin', () => ({ today: today(), shop: shop().name, services: db.all('SELECT id,name FROM services WHERE active=1 ORDER BY name'), promos: db.all('SELECT * FROM promos WHERE active=1 ORDER BY to_day DESC,id DESC LIMIT 40') })],
-    'POST /api/admin/promos': ['admin', c => { const v = promo(c.body); if (v.to_day < today()) bad('O fim já passou.'); return { id: Number(db.run('INSERT INTO promos(title,detail,percent,service_id,from_day,to_day) VALUES(?,?,?,?,?,?)', ...Object.values(v)).lastInsertRowid) }; }],
-    'PUT /api/admin/promos/:id': ['admin', c => changed(db.run('UPDATE promos SET title=?,detail=?,percent=?,service_id=?,from_day=?,to_day=? WHERE id=? AND active=1', ...Object.values(promo(c.body)), c.id), 'Promoção não encontrada.')],
+    'GET /api/admin/promos': ['admin', () => ({ today: today(), shop: shop().name, services: db.all('SELECT id,name FROM services WHERE active=1 ORDER BY name'), team: teamNames(), promos: db.all('SELECT * FROM promos WHERE active=1 ORDER BY to_day DESC,id DESC LIMIT 40').map(promoOut) })],
+    'POST /api/admin/promos': ['admin', c => db.tx(() => { const { v, list } = promo(c.body); if (v.to_day < today()) bad('O fim já passou.'); const id = Number(db.run('INSERT INTO promos(title,detail,percent,service_id,from_day,to_day) VALUES(?,?,?,?,?,?)', ...Object.values(v)).lastInsertRowid); link('promo', id, list); return { id }; })],
+    'PUT /api/admin/promos/:id': ['admin', c => db.tx(() => { const { v, list } = promo(c.body), r = changed(db.run('UPDATE promos SET title=?,detail=?,percent=?,service_id=?,from_day=?,to_day=? WHERE id=? AND active=1', ...Object.values(v), c.id), 'Promoção não encontrada.'); link('promo', c.id, list); return r; })],
     'DELETE /api/admin/promos/:id': ['admin', c => changed(db.run('UPDATE promos SET active=0 WHERE id=? AND active=1', c.id), 'Promoção já encerrada.')],
     'GET /api/admin/stock': ['admin', () => ({ products: db.all('SELECT id,name,price_cents,stock,min_stock,cost_cents FROM products WHERE active=1 ORDER BY name COLLATE NOCASE'),
       moves: db.all('SELECT m.*,p.name FROM stock_moves m JOIN products p ON p.id=m.product_id ORDER BY m.id DESC LIMIT 30') })],
@@ -778,9 +803,9 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         ...JSON.parse(a.reminders || c.user.reminders).map(m => m % 60 ? `-PT${m}M` : `-PT${m / 60}H`).flatMap(t => ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Seu horário na barbearia', 'TRIGGER:' + t, 'END:VALARM']), 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
     }],
     'POST /api/plans/:id/request': ['client', c => {
-      const p = db.get('SELECT * FROM plans WHERE id=? AND active=1 AND service_id IN(SELECT id FROM services WHERE active=1)', c.id) || bad('Este plano não está mais à venda.');
+      const p = db.get('SELECT * FROM plans WHERE id=? AND active=1 AND EXISTS(SELECT 1 FROM plan_cover k JOIN services s ON s.id=k.service_id WHERE k.plan_id=plans.id AND s.active=1)', c.id) || bad('Este plano não está mais à venda.');
       if (db.get("SELECT 1 FROM purchases WHERE user_id=? AND plan_id=? AND status='pending'", c.user.id, p.id)) throw new Fail(409, 'Você já pediu este plano. Pague na barbearia para ativar.');
-      db.run('INSERT INTO purchases(user_id,plan_id,name,kind,service_id,credits,price_cents,days,created) VALUES(?,?,?,?,?,?,?,?,?)', c.user.id, p.id, p.name, p.kind, p.service_id, p.credits, p.price_cents, p.days, now());
+      const buy = Number(db.run('INSERT INTO purchases(user_id,plan_id,name,kind,service_id,credits,price_cents,days,created) VALUES(?,?,?,?,?,?,?,?,?)', c.user.id, p.id, p.name, p.kind, p.service_id, p.credits, p.price_cents, p.days, now()).lastInsertRowid); db.run('INSERT INTO purchase_services SELECT ?,service_id FROM plan_cover WHERE plan_id=?', buy, p.id);
       return { ok: true };
     }],
     'POST /api/rewards/:id/redeem': ['client', c => db.tx(() => {
@@ -833,7 +858,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
         if (to !== 'done') return { ok: true };
         let paid = 0, points = 0;
         for (const i of db.all('SELECT * FROM appointment_items WHERE appointment_id=?', a.id)) {
-          const cover = db.get(`SELECT id FROM purchases p WHERE user_id=? AND service_id=? AND status='active' AND starts<=? AND expires>=?
+          const cover = db.get(`SELECT id FROM purchases p WHERE user_id=? AND EXISTS(SELECT 1 FROM purchase_cover k WHERE k.purchase_id=p.id AND k.service_id=?) AND status='active' AND starts<=? AND expires>=?
             AND credits>(SELECT COUNT(*) FROM appointment_items x WHERE x.covered_by=p.id) ORDER BY expires,id LIMIT 1`, a.user_id, i.service_id, a.day, a.day);
           if (cover) db.run('UPDATE appointment_items SET covered_by=? WHERE id=?', cover.id, i.id); else paid += i.price_cents;
           points += i.points;
@@ -855,7 +880,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
     'POST /api/admin/redemptions/:id/deliver': ['admin', c => changed(db.run('UPDATE redemptions SET delivered=1 WHERE id=? AND delivered=0', c.id), 'Este prêmio já foi entregue.')],
     'GET /api/admin/setup': ['admin', () => ({
       shop: shop(), services: withPros(db.all('SELECT * FROM services WHERE active=1 ORDER BY name')), pros: prosWithPhoto().map(p => ({ ...p, login: db.get('SELECT email FROM users WHERE pro_id=?', p.id)?.email || null })), products: db.all('SELECT * FROM products WHERE active=1 ORDER BY name'), hours: db.all('SELECT * FROM hours'),
-      plans: db.all('SELECT p.*,s.name service FROM plans p JOIN services s ON s.id=p.service_id WHERE p.active=1 ORDER BY p.name'), rewards: db.all('SELECT * FROM rewards WHERE active=1 ORDER BY cost'),
+      plans: plansNow('name'), team: teamNames(), rewards: db.all('SELECT * FROM rewards WHERE active=1 ORDER BY cost'),
       blocks: db.all('SELECT b.*,p.name pro FROM blocks b JOIN pros p ON p.id=b.pro_id WHERE day>=? ORDER BY day,start_min', today()) })],
     'GET /api/photo/:kind/:id': ['any', c => {
       const p = db.get('SELECT bytes FROM photos WHERE kind=? AND ref=?', c.kind, c.id); if (!p) throw new Fail(404, 'Foto não encontrada.');
@@ -934,6 +959,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       return db.tx(() => {
         const id = Number(db.run(`INSERT INTO ${c.kind}(${k}) VALUES(${k.map(() => '?')})`, ...Object.values(v)).lastInsertRowid);
         if (c.kind === 'services') linkPros(id, c.body.pros);
+        if (c.kind === 'plans') link('plan', id, c.body.services === undefined ? [] : chosen(c.body.services));
         return { id };
       });
     }],
@@ -943,6 +969,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
       return db.tx(() => {
         const r = changed(db.run(`UPDATE ${c.kind} SET ${k.map(x => x + '=?')} WHERE id=?`, ...Object.values(v), c.id), 'Item não encontrado.');
         if (c.kind === 'services') linkPros(c.id, c.body.pros);
+        if (c.kind === 'plans') link('plan', c.id, c.body.services === undefined ? [] : chosen(c.body.services));
         if (c.kind === 'pros') db.run('UPDATE users SET name=? WHERE pro_id=?', v.name, c.id);
         return r;
       });
@@ -957,7 +984,7 @@ function createApp({ db, now = Date.now, demo = false, secure = false, live = nu
   // Atalho de entrada só no modo demonstração, que atende apenas este computador.
   if (demo) R['POST /api/demo-login'] = [null, async c => {
     if (c.body.role === 'barber') {
-      const find = () => db.get('SELECT * FROM users WHERE pro_id>0 ORDER BY id LIMIT 1'), p = !find() && db.get("SELECT id,name FROM pros WHERE active=1 ORDER BY name<>'Marlon',id LIMIT 1");
+      const find = () => db.get('SELECT * FROM users WHERE pro_id>0 ORDER BY id LIMIT 1'), p = !find() && db.get("SELECT id,name FROM pros WHERE active=1 ORDER BY EXISTS(SELECT 1 FROM staff s WHERE s.pro_id=pros.id AND s.role LIKE 'Dono%'),name<>'Marlon',id LIMIT 1");
       if (p) { const pass = await hashPassword(newToken()); if (!find()) db.run("INSERT INTO users(name,phone,email,pass,role,pro_id,created) VALUES(?,'',?,?,'admin',?,?)", p.name, `barbeiro-${p.id}@exemplo.test`, pass, p.id, now()); }
       return login(c, find() || bad('Cadastre um profissional antes.'));
     }
@@ -1232,6 +1259,65 @@ async function seedOwnerPhoto(db) {
   db.run('INSERT OR IGNORE INTO user_photos(user_id,bytes,v) VALUES(?,?,?)', u.id, f.bytes, f.v); db.run("INSERT INTO demo_marks VALUES('foto-dono')"); return true;
 }
 
+// Alinha os dados de exemplo à equipe e à tabela atuais: promoção, planos, horários marcados e histórico. Aplicado uma única vez.
+async function seedTeam(db, now = Date.now()) {
+  if (db.get("SELECT 1 FROM demo_marks WHERE name='equipe-atual'") || !db.get("SELECT 1 FROM demo_marks WHERE name='dono'")) return false;
+  const pro = n => db.get('SELECT id FROM pros WHERE name=? AND active=1', n), boss = pro('Renan'); if (!boss) return false;
+  const team = ['Renan', 'Ibraim', 'Jhonatan'].filter(pro), idOf = n => (pro(n) || boss).id, sv = n => db.get('SELECT * FROM services WHERE name=? AND active=1', n), t = local(now), redo = new Set();
+  const busy = (p, day, s, e, skip) => db.get("SELECT 1 FROM appointments WHERE pro_id=? AND day=? AND status IN('booked','done') AND id<>? AND start_min<? AND end_min>?", p, day, skip, e, s);
+  db.tx(() => {
+    // 1. Atendimentos, pagamentos e acessos dos barbeiros de exemplo passam para a equipe. O preço do que já foi concluído não muda.
+    for (const [name, to] of [['Davi', 'Ibraim'], ['Marlon', 'Jhonatan'], ['Otávio', 'Renan']]) for (const { id: old } of db.all('SELECT id FROM pros WHERE name=?', name)) {
+      const id = idOf(to), nick = db.get('SELECT name FROM pros WHERE id=?', id).name;
+      for (const a of db.all('SELECT * FROM appointments WHERE pro_id=?', old)) {
+        const live = a.status === 'booked' || a.status === 'done', free = [id, ...team.map(idOf)].find(p => !live || !busy(p, a.day, a.start_min, a.end_min, a.id)) ?? id;
+        db.run('UPDATE appointments SET pro_id=? WHERE id=?', free, a.id); if (a.status === 'booked') redo.add(a.id);
+      }
+      db.run('UPDATE payouts SET pro_id=? WHERE pro_id=?', id, old); db.run('UPDATE users SET fav_pro=? WHERE fav_pro=?', id, old);
+      for (const u of db.all('SELECT id FROM users WHERE pro_id=?', old)) if (db.get('SELECT 1 FROM users WHERE pro_id=?', id)) { db.run('DELETE FROM sessions WHERE user_id=?', u.id); db.run('DELETE FROM user_photos WHERE user_id=?', u.id); db.run('DELETE FROM users WHERE id=?', u.id); } else db.run('UPDATE users SET pro_id=?,name=? WHERE id=?', id, nick, u.id);
+      const from = db.get('SELECT id FROM staff WHERE pro_id=?', old), dest = db.get('SELECT id FROM staff WHERE pro_id=?', id);
+      if (from && dest) { db.run('UPDATE staff_entries SET staff_id=? WHERE staff_id=?', dest.id, from.id); db.run('UPDATE staff_pays SET staff_id=? WHERE staff_id=?', dest.id, from.id); db.run('DELETE FROM staff WHERE id=?', from.id); }
+      else if (from) db.run('UPDATE staff SET pro_id=?,name=? WHERE id=?', id, nick, from.id);
+      db.run('UPDATE pros SET active=0 WHERE id=?', old);
+    }
+    // Ninguém informou as porcentagens: 40% é só um exemplo e aparece assim na tela.
+    for (const n of team) db.run('UPDATE pros SET commission=40,commission_demo=1 WHERE id=? AND commission=0', idOf(n));
+    // 2. Promoção, planos e compras de exemplo apontavam para "Corte" e "Barba", que saíram da lista.
+    const now2 = { Corte: ['Corte, Renan', 'Corte, Ibraim', 'Corte, Jhonatan', 'Corte, plano Renan'], Barba: ['Barba completa, Renan', 'Barba completa, equipe', 'Barba, plano Renan'] };
+    for (const [old, list] of Object.entries(now2)) for (const [table, k] of [['promos', 'promo'], ['plans', 'plan'], ['purchases', 'purchase']]) {
+      const ids = list.map(sv).filter(s => s && (k !== 'promo' || s.price_note !== 'plan')).map(s => s.id); if (!ids.length) continue;
+      for (const r of db.all('SELECT r.id FROM ' + table + ' r JOIN services s ON s.id=r.service_id WHERE s.active=0 AND s.name=?', old)) {
+        db.run('UPDATE ' + table + ' SET service_id=? WHERE id=?', ids[0], r.id); for (const i of ids) db.run('INSERT OR IGNORE INTO ' + k + '_services VALUES(?,?)', r.id, i);
+      }
+    }
+    db.run("UPDATE promos SET to_day=? WHERE title='Semana da barba' AND active=1 AND to_day<?", addDays(t.day, 14), t.day);
+    // 3. Horários ainda marcados passam a ter preço e duração da tabela. Se não couber mais no lugar, vão para o próximo horário livre.
+    for (const { id } of db.all("SELECT DISTINCT a.id FROM appointments a JOIN appointment_items i ON i.appointment_id=a.id JOIN services s ON s.id=i.service_id WHERE a.status='booked' AND s.active=0")) redo.add(id);
+    // Os clientes fictícios ficam divididos entre os três. Quem foi marcado pela pessoa que testa não troca de barbeiro.
+    db.all("SELECT a.id FROM appointments a JOIN users u ON u.id=a.user_id WHERE a.status='booked' AND u.email IN('bruno@exemplo.test','rafael@exemplo.test','diego@exemplo.test') ORDER BY a.day,a.start_min").forEach(({ id }, k) => { if (redo.has(id)) db.run('UPDATE appointments SET pro_id=? WHERE id=?', idOf(team[k % team.length]), id); });
+    for (const id of redo) {
+      const a = db.get('SELECT * FROM appointments WHERE id=?', id), who = db.get('SELECT name FROM pros WHERE id=?', a.pro_id).name;
+      for (const i of db.all('SELECT i.*,s.name old FROM appointment_items i JOIN services s ON s.id=i.service_id WHERE i.appointment_id=? AND s.active=0', id)) {
+        const s = (i.old === 'Barba' && (sv('Barba completa, ' + who) || sv('Barba completa, equipe'))) || sv('Corte, ' + who); if (!s) continue;
+        const own = db.get('SELECT price_cents c FROM pro_prices WHERE service_id=? AND pro_id=?', s.id, a.pro_id)?.c ?? s.price_cents;
+        db.run('UPDATE appointment_items SET service_id=?,name=?,minutes=?,price_cents=?,points=? WHERE id=?', s.id, s.name, s.minutes, own, s.points, i.id);
+      }
+      const mins = db.get('SELECT SUM(minutes) n FROM appointment_items WHERE appointment_id=?', id).n; let at = null;
+      if (a.day < t.day) at = [a.day, a.start_min];
+      else for (let k = 0; k < 21 && !at; k++) {
+        const day = addDays(a.day, k), h = db.get('SELECT * FROM hours WHERE pro_id=? AND weekday=?', a.pro_id, weekday(day)); if (!h) continue;
+        const ok = s => s >= h.start_min && s + mins <= h.end_min && (day > t.day || s > t.min) && !(h.break_start !== null && s < h.break_end && s + mins > h.break_start) && !busy(a.pro_id, day, s, s + mins, id) && !db.get('SELECT 1 FROM blocks WHERE pro_id=? AND day=? AND start_min<? AND end_min>?', a.pro_id, day, s + mins, s);
+        const starts = h.times ? JSON.parse(h.times) : Array.from({ length: Math.ceil((h.end_min - h.start_min) / h.step) }, (_, n) => h.start_min + n * h.step), s = [a.start_min, ...starts.filter(x => x > a.start_min), ...starts].find(ok);
+        if (s !== undefined) at = [day, s];
+      }
+      if (!at) at = [a.day, a.start_min];
+      db.run('UPDATE appointments SET day=?,start_min=?,end_min=? WHERE id=?', at[0], at[1], Math.min(1440, at[1] + mins), id);
+    }
+    db.run("INSERT INTO demo_marks VALUES('equipe-atual')");
+  });
+  return true;
+}
+
 // Liga as telas ao servidor que roda no aparelho. Nada do que a pessoa digita sai daqui.
 const store = await new Promise((ok, no) => { const r = indexedDB.open('cadeira-livre', 1); r.onupgradeneeded = () => r.result.createObjectStore('banco'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const io = (mode, fn) => new Promise((ok, no) => { const t = store.transaction('banco', mode), r = fn(t.objectStore('banco')); t.oncomplete = () => ok(r.result); t.onerror = t.onabort = () => no(t.error); });
@@ -1252,6 +1338,7 @@ async function open() {
   if (db.get("SELECT 1 FROM shop WHERE name='Cadeira Livre'")) { db.run("UPDATE shop SET name='RN for men' WHERE name='Cadeira Livre'"); await save(); }
   await photos(db).catch(e => console.warn('fotos', e));
   if (await seedOwnerPhoto(db)) await save();
+  if (await seedTeam(db)) await save();
   handler = createApp({ db, demo: true });
 }
 // Fotos publicadas dos barbeiros. Cada uma é aplicada uma vez, para não desfazer o que a pessoa mudar no aparelho dela.

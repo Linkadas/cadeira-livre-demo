@@ -603,3 +603,7 @@ body::before{content:"";position:fixed;inset:0 0 -240px;z-index:-2;pointer-event
 [data-tema=dark] :is(nav .badge,.badge,.count,.cart-btn .num){background:#e3d2ab;color:#17150f}
 [data-tema=dark] nav a[aria-current] .badge{background:#17150f;color:#f7eed9}
 [data-tema=dark] #app :is(.btn.line,.btn.soft,.round,.cart-btn){background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.02));border-color:rgba(247,238,217,.16)}
+/* Agendamento em quatro passos */
+.steps{grid-template-columns:repeat(4,1fr)}.steps button{font-size:.8rem}
+.kind{margin-top:22px}.kind>h2{margin-bottom:10px}.kind[hidden]{display:none}.services .tap .ava{width:52px;height:52px;font-size:1.2rem;flex:none}
+.checks.many{max-height:300px;overflow-y:auto;padding-right:6px}.face:disabled{opacity:.4}
